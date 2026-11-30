@@ -68,7 +68,7 @@ $script:CloseRequested = $false
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Entra Toolbox" Width="1280" Height="900" MinWidth="1050" MinHeight="720"
         WindowStartupLocation="CenterScreen" Background="{DynamicResource BgBrush}"
-        FontFamily="Segoe UI" FontSize="13" Foreground="{DynamicResource TextBrush}">
+        FontFamily="Segoe UI" FontSize="12" Foreground="{DynamicResource TextBrush}">
  <Window.Resources>
   <SolidColorBrush x:Key="BgBrush" Color="#191c22"/>
   <SolidColorBrush x:Key="SurfaceBrush" Color="#252b34"/>
@@ -82,43 +82,69 @@ $script:CloseRequested = $false
   <SolidColorBrush x:Key="SuccessBrush" Color="#36c18f"/>
   <SolidColorBrush x:Key="WarningBrush" Color="#fbbf24"/>
   <SolidColorBrush x:Key="ErrorBrush" Color="#ff8791"/>
+  <SolidColorBrush x:Key="SecondaryBrush" Color="#2c3541"/>
+  <SolidColorBrush x:Key="SecondaryBtnHover" Color="#303946"/>
+  <SolidColorBrush x:Key="DisabledBackground" Color="#30343b"/>
+  <SolidColorBrush x:Key="DisabledBorder" Color="#454b54"/>
+  <SolidColorBrush x:Key="DisabledForeground" Color="#8b93a1"/>
   <Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Style>
   <Style TargetType="Button">
    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
    <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
-   <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush2}"/>
-   <Setter Property="Padding" Value="12,7"/><Setter Property="Margin" Value="0,0,8,0"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush2}"/><Setter Property="BorderThickness" Value="1"/>
+   <Setter Property="FontSize" Value="12"/><Setter Property="Padding" Value="10,5"/><Setter Property="Margin" Value="0,0,6,0"/>
    <Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-    <Border x:Name="ButtonBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="{TemplateBinding Padding}">
+    <Border x:Name="ButtonBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3" Padding="{TemplateBinding Padding}">
      <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
     </Border>
     <ControlTemplate.Triggers>
-     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ButtonBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ButtonBorder" Property="Background" Value="{DynamicResource SecondaryBtnHover}"/></Trigger>
      <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="ButtonBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
-     <Trigger Property="IsPressed" Value="True"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.7"/></Trigger>
-     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.4"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="ButtonBorder" Property="Opacity" Value="0.8"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ButtonBorder" Property="Background" Value="{DynamicResource DisabledBackground}"/><Setter TargetName="ButtonBorder" Property="BorderBrush" Value="{DynamicResource DisabledBorder}"/><Setter Property="Foreground" Value="{DynamicResource DisabledForeground}"/></Trigger>
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style x:Key="PrimaryBtn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
    <Setter Property="Background" Value="{DynamicResource AccentBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter Property="Foreground" Value="White"/>
+   <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Padding" Value="12,6"/><Setter Property="BorderThickness" Value="0"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="PrimaryButtonBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3" Padding="{TemplateBinding Padding}">
+     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PrimaryButtonBorder" Property="Background" Value="{DynamicResource AccentHover}"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="PrimaryButtonBorder" Property="Opacity" Value="0.8"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="PrimaryButtonBorder" Property="Background" Value="{DynamicResource DisabledBackground}"/><Setter TargetName="PrimaryButtonBorder" Property="BorderBrush" Value="{DynamicResource DisabledBorder}"/><Setter TargetName="PrimaryButtonBorder" Property="BorderThickness" Value="1"/><Setter Property="Foreground" Value="{DynamicResource DisabledForeground}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="TertiaryBtn" TargetType="Button">
+   <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/>
+   <Setter Property="FontSize" Value="11"/><Setter Property="Padding" Value="6,3"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+   </ControlTemplate></Setter.Value></Setter>
+   <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger></Style.Triggers>
   </Style>
   <Style TargetType="TextBox">
    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="Background" Value="{DynamicResource InputBgBrush}"/>
    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush2}"/><Setter Property="CaretBrush" Value="{DynamicResource TextBrush}"/>
-   <Setter Property="Padding" Value="8,6"/><Setter Property="MinHeight" Value="32"/>
+   <Setter Property="BorderThickness" Value="1"/><Setter Property="FontSize" Value="12"/><Setter Property="Padding" Value="6,4"/><Setter Property="MinHeight" Value="26"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/>
+   <Style.Triggers><Trigger Property="IsFocused" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger></Style.Triggers>
   </Style>
-  <Style TargetType="CheckBox"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="Margin" Value="0,6,12,6"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
+  <Style TargetType="CheckBox"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="FontSize" Value="12"/><Setter Property="Margin" Value="0,4,0,0"/><Setter Property="VerticalContentAlignment" Value="Center"/></Style>
   <Style TargetType="ComboBox">
    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="Background" Value="{DynamicResource InputBgBrush}"/>
-   <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush2}"/><Setter Property="MinHeight" Value="32"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush2}"/><Setter Property="FontSize" Value="12"/><Setter Property="MinHeight" Value="26"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
     <Grid>
-     <ToggleButton Focusable="False" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
-      <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="3"><TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" HorizontalAlignment="Right" Margin="0,0,10,0" VerticalAlignment="Center"/></Border></ControlTemplate></ToggleButton.Template>
+     <ToggleButton Focusable="False" ClickMode="Press" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+      <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="2"><Path Data="M 0 0 L 4 4 L 8 0 Z" Fill="{DynamicResource SubTextBrush}" Width="8" Height="5" Stretch="Fill" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0"/></Border></ControlTemplate></ToggleButton.Template>
      </ToggleButton>
-     <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" Margin="9,5,30,5" IsHitTestVisible="False" VerticalAlignment="Center"/>
+     <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" Margin="7,4,26,4" IsHitTestVisible="False" VerticalAlignment="Center"/>
      <Popup Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False">
       <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
        <ScrollViewer MaxHeight="300"><ItemsPresenter/></ScrollViewer>
@@ -128,14 +154,15 @@ $script:CloseRequested = $false
    </ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style TargetType="ComboBoxItem">
-   <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="Padding" Value="9,7"/>
+   <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="Padding" Value="7,4"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem"><Border x:Name="ItemBorder" Padding="{TemplateBinding Padding}" Background="Transparent"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsHighlighted" Value="True"><Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource SelectionBrush}"/></Trigger><Trigger Property="IsSelected" Value="True"><Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource SelectionBrush}"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style x:Key="NavItem" TargetType="RadioButton">
-   <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/><Setter Property="Margin" Value="0,2"/><Setter Property="Cursor" Value="Hand"/>
-   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton"><Border x:Name="NavBorder" Background="Transparent" BorderBrush="Transparent" BorderThickness="3,0,0,0" Padding="12,12"><ContentPresenter/></Border><ControlTemplate.Triggers>
-    <Trigger Property="IsChecked" Value="True"><Setter TargetName="NavBorder" Property="Background" Value="{DynamicResource SelectionBrush}"/><Setter TargetName="NavBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
-    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="NavBorder" Property="Background" Value="{DynamicResource SelectionBrush}"/></Trigger>
+   <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/><Setter Property="FontSize" Value="12"/><Setter Property="Padding" Value="10,7"/><Setter Property="Margin" Value="0,1"/>
+   <Setter Property="BorderThickness" Value="3,0,0,0"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton"><Border x:Name="NavBorder" Background="Transparent" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}"><ContentPresenter VerticalAlignment="Center"/></Border><ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="NavBorder" Property="Background" Value="{DynamicResource SecondaryBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+    <Trigger Property="IsChecked" Value="True"><Setter TargetName="NavBorder" Property="Background" Value="{DynamicResource SelectionBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
    </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style TargetType="TabControl"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabControl"><ContentPresenter ContentSource="SelectedContent"/></ControlTemplate></Setter.Value></Setter></Style>
@@ -152,37 +179,40 @@ $script:CloseRequested = $false
   <Style TargetType="ToolTip"><Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource BorderBrush2}"/></Style>
  </Window.Resources>
  <Grid>
-  <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-  <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="0,0,0,1">
-   <Grid Margin="20,0,12,0"><Grid.ColumnDefinitions><ColumnDefinition Width="230"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"><TextBlock Text="Entra Toolbox" FontSize="22" FontWeight="SemiBold"/><TextBlock Text="v1.0" Margin="10,7,0,0" Foreground="{DynamicResource SubTextBrush}"/></StackPanel>
-    <Button x:Name="ThemeButton" Grid.Column="2" VerticalAlignment="Center" Content="&#xE708;" FontFamily="Segoe MDL2 Assets" ToolTip="Switch light / dark theme"/>
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+  <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="0,0,0,1" Padding="16,8">
+   <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <StackPanel VerticalAlignment="Center"><TextBlock Text="Entra Toolbox" FontSize="21" FontWeight="SemiBold"/><TextBlock Text="Manage Entra users, groups, devices and user-device affinity." FontSize="11" Foreground="{DynamicResource SubTextBrush}" Margin="0,2,0,0"/></StackPanel>
+    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+     <TextBlock Text="v1.0" FontSize="11" Foreground="{DynamicResource SubTextBrush}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+     <Button x:Name="ThemeButton" Style="{StaticResource TertiaryBtn}" Content="Light theme" ToolTip="Switch to the light theme"/>
+    </StackPanel>
    </Grid>
   </Border>
-  <Grid Grid.Row="1"><Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-   <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="0,0,1,0">
+  <Grid Grid.Row="1" Margin="8,8,12,8"><Grid.ColumnDefinitions><ColumnDefinition Width="196" MinWidth="176"/><ColumnDefinition Width="10"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1">
     <Grid>
      <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel x:Name="Navigation" Margin="10,18,10,12"/>
+      <StackPanel x:Name="Navigation" Margin="8,4"/>
      </ScrollViewer>
-     <Border x:Name="ConnectionPanel" Grid.Row="1" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="0,1,0,0" Padding="14,12">
+     <Border x:Name="ConnectionPanel" Grid.Row="1" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="0,1,0,0" Padding="10,9">
       <StackPanel>
-       <TextBlock Text="Microsoft Graph" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,7"/>
+       <TextBlock Text="Microsoft Graph" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource SubTextBrush}" Margin="0,0,0,5"/>
        <StackPanel Orientation="Horizontal" Margin="0,0,0,7">
-        <Ellipse x:Name="ConnectionStatusLight" Width="8" Height="8" Fill="{DynamicResource ErrorBrush}" VerticalAlignment="Center" Margin="0,0,7,0" ToolTip="Not connected"/>
+        <Ellipse x:Name="ConnectionStatusLight" Width="8" Height="8" Fill="{DynamicResource ErrorBrush}" VerticalAlignment="Center" Margin="0,0,6,0" ToolTip="Not connected"/>
         <TextBlock x:Name="ConnectionText" Text="Not connected" FontSize="11" VerticalAlignment="Center"/>
        </StackPanel>
-       <TextBlock x:Name="AccountText" Text="" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,0,4"/>
-       <TextBlock x:Name="TenantText" Text="" FontSize="11" Foreground="{DynamicResource SubTextBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,10"/>
+       <TextBlock x:Name="AccountText" Text="" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,0,3"/>
+       <TextBlock x:Name="TenantText" Text="" FontSize="11" Foreground="{DynamicResource SubTextBrush}" TextTrimming="CharacterEllipsis" Margin="0,0,0,7"/>
        <StackPanel Orientation="Horizontal"><Button x:Name="ConnectButton" Content="Sign in" ToolTip="Sign in to Microsoft Graph"/><Button x:Name="DisconnectButton" Content="Sign out" ToolTip="Sign out of Microsoft Graph" IsEnabled="False"/></StackPanel>
       </StackPanel>
      </Border>
     </Grid>
    </Border>
-   <Grid Grid.Column="1" Margin="22,18,22,14"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-    <StackPanel Margin="0,0,0,16"><TextBlock x:Name="PageTitle" FontSize="23" FontWeight="SemiBold"/><TextBlock x:Name="PageDescription" Margin="0,5,0,0" Foreground="{DynamicResource SubTextBrush}" TextWrapping="Wrap"/></StackPanel>
-    <TabControl x:Name="PagesHost" Grid.Row="1"/>
+   <Grid Grid.Column="2" Margin="4,2,0,0"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <StackPanel Margin="4,0,4,10"><TextBlock x:Name="PageTitle" FontSize="19" FontWeight="SemiBold"/><TextBlock x:Name="PageDescription" FontSize="11" Margin="0,3,0,0" Foreground="{DynamicResource SubTextBrush}" TextWrapping="Wrap"/></StackPanel>
+    <TabControl x:Name="PagesHost" Grid.Row="1" Margin="4,0,0,0"/>
    </Grid>
   </Grid>
  </Grid>
@@ -196,7 +226,7 @@ $script:Pages = [Collections.Generic.List[object]]::new()
 $script:NavSections = [ordered]@{}
 foreach ($sectionName in @('User-Device Affinity','Groups','Users','Devices')) {
     $heading = [Windows.Controls.TextBlock]::new(); $heading.Text = $sectionName.ToUpperInvariant(); $heading.FontSize = 10; $heading.FontWeight = 'SemiBold'
-    $heading.Margin = [Windows.Thickness]::new(14,$(if ($script:NavSections.Count) { 12 } else { 0 }),0,6)
+    $heading.Margin = [Windows.Thickness]::new(8,14,0,6)
     $heading.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty,'SubTextBrush')
     $items = [Windows.Controls.StackPanel]::new()
     [void]$script:Navigation.Children.Add($heading); [void]$script:Navigation.Children.Add($items)
@@ -210,8 +240,8 @@ function New-EntraButton {
     if ($Glyph) {
         $button.Content = $Glyph
         $button.FontFamily = [Windows.Media.FontFamily]::new('Segoe MDL2 Assets')
-        $button.Width = 36
-        $button.Padding = [Windows.Thickness]::new(6)
+        $button.Width = 30
+        $button.Padding = [Windows.Thickness]::new(5)
     } else { $button.Content = $Text }
     $button.ToolTip = $Tip
     [Windows.Automation.AutomationProperties]::SetName($button, $Tip)
@@ -230,18 +260,28 @@ function Update-EntraCheckListSummary {
 function Add-EntraField {
     param($Page, [string]$Key, [string]$Label, [string]$Kind = 'Text', [string[]]$Options, [string]$Default, [string]$Tip)
     $field = [Windows.Controls.StackPanel]::new()
-    $field.Margin = [Windows.Thickness]::new(0,0,14,10)
+    $field.Margin = [Windows.Thickness]::new(0,0,12,8)
     $labelBlock = [Windows.Controls.TextBlock]::new()
     $labelBlock.Text = $Label
-    $labelBlock.Margin = [Windows.Thickness]::new(0,0,0,4)
-    if ($Page.CompactForm) {
-        $field.Margin = [Windows.Thickness]::new(0,0,14,4)
-        $labelBlock.Margin = [Windows.Thickness]::new(0,0,0,2)
+    $labelBlock.FontSize = 11
+    $labelBlock.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'SubTextBrush')
+    $labelBlock.Margin = [Windows.Thickness]::new(0,0,0,2)
+    if ($Page.CompactForm) { $field.Margin = [Windows.Thickness]::new(0,0,12,4) }
+    # Fields flow in a WrapPanel, so each kind gets a width that fits its content instead of a half-page column.
+    switch ($Kind) {
+        'Choice' { $field.MinWidth = 140 }
+        'Check' { $field.Margin = [Windows.Thickness]::new(0,17,16,$field.Margin.Bottom); $field.VerticalAlignment = 'Top' }
+        'CheckList' { $field.Width = 220 }
+        { $_ -in @('File','Save','Lines') } { $field.Width = 360 }
+        default { $field.Width = if ($Key -match 'Days$') { 150 } else { 220 } }
     }
     if ($Kind -eq 'Choice') {
         $inputControl = [Windows.Controls.ComboBox]::new()
         foreach ($option in $Options) { [void]$inputControl.Items.Add($option) }
         $inputControl.SelectedIndex = 0
+        $typeface = [Windows.Media.Typeface]::new('Segoe UI')
+        $longest = ($Options | ForEach-Object { [Windows.Media.FormattedText]::new([string]$_, [Globalization.CultureInfo]::CurrentUICulture, 'LeftToRight', $typeface, 12, [Windows.Media.Brushes]::Black, 1.0).WidthIncludingTrailingWhitespace } | Measure-Object -Maximum).Maximum
+        $inputControl.Width = [Math]::Max(140, [Math]::Ceiling($longest) + 44)
     } elseif ($Kind -eq 'Check') {
         $inputControl = [Windows.Controls.CheckBox]::new()
         $inputControl.Content = $Label
@@ -251,7 +291,7 @@ function Add-EntraField {
         foreach ($option in $Options) {
             $check = [Windows.Controls.CheckBox]::new()
             $check.Content = $option
-            $check.Margin = [Windows.Thickness]::new(9,7,9,7)
+            $check.Margin = [Windows.Thickness]::new(7,4,7,4)
             $check.Padding = [Windows.Thickness]::new(6,0,0,0)
             $check.Tag = $inputControl
             $check.Add_Checked({ param($sender,$eventArgs) Update-EntraCheckListSummary $sender.Tag })
@@ -259,11 +299,11 @@ function Add-EntraField {
             [void]$inputControl.Children.Add($check)
         }
         $toggle = [Windows.Markup.XamlReader]::Parse(@'
-<ToggleButton xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" MinHeight="32" HorizontalContentAlignment="Stretch">
+<ToggleButton xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" MinHeight="26" HorizontalContentAlignment="Stretch">
  <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
-  <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1" CornerRadius="3">
-   <Grid><TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" HorizontalAlignment="Right" Margin="0,0,10,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-   <ContentPresenter Margin="9,5,30,5" VerticalAlignment="Center"/></Grid>
+  <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1" CornerRadius="2">
+   <Grid><Path Data="M 0 0 L 4 4 L 8 0 Z" Fill="{DynamicResource SubTextBrush}" Width="8" Height="5" Stretch="Fill" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,9,0"/>
+   <ContentPresenter Margin="7,4,26,4" VerticalAlignment="Center"/></Grid>
   </Border>
  </ControlTemplate></ToggleButton.Template>
 </ToggleButton>
@@ -307,6 +347,7 @@ function Add-EntraField {
         $inputControl.Text = $Default
         if ($Kind -eq 'Lines') {
             $inputControl.AcceptsReturn = $true
+            $inputControl.VerticalContentAlignment = 'Top'
             $inputControl.Height = if ($Page.CompactForm) { 60 } else { 74 }
             $inputControl.VerticalScrollBarVisibility = 'Auto'
         }
@@ -480,22 +521,6 @@ function Update-EntraForm {
             $Page.Fields.UserPrincipalName.Visibility = if ($fromFile) { 'Collapsed' } else { 'Visible' }
             $Page.Fields.CsvPath.Visibility = if ($fromFile) { 'Visible' } else { 'Collapsed' }
             $controls.Value.IsEnabled = $controls.Action.SelectedItem -eq 'Set'
-        }
-    }
-    if ($Page.CompactForm) {
-        $Page.Form.RowDefinitions.Clear()
-        $fieldIndex = 0
-        foreach ($field in $Page.Form.Children) {
-            if ($field.Visibility -eq 'Collapsed') { continue }
-            $rowIndex = [int][Math]::Floor($fieldIndex / 2)
-            if ($fieldIndex % 2 -eq 0) {
-                $row = [Windows.Controls.RowDefinition]::new()
-                $row.Height = [Windows.GridLength]::Auto
-                [void]$Page.Form.RowDefinitions.Add($row)
-            }
-            [Windows.Controls.Grid]::SetRow($field,$rowIndex)
-            [Windows.Controls.Grid]::SetColumn($field,($fieldIndex % 2))
-            $fieldIndex++
         }
     }
 }
@@ -1027,14 +1052,12 @@ function Add-EntraPage {
     $formScroll = [Windows.Controls.ScrollViewer]::new(); $formScroll.MaxHeight = 285; $formScroll.VerticalScrollBarVisibility = 'Auto'
     $page.FormScroll = $formScroll
     $page.Layout = $layout
+    $page.Form = [Windows.Controls.WrapPanel]::new(); $page.Form.Orientation = 'Horizontal'
     if ($page.CompactForm) {
-        $page.Form = [Windows.Controls.Grid]::new()
-        [void]$page.Form.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())
-        [void]$page.Form.ColumnDefinitions.Add([Windows.Controls.ColumnDefinition]::new())
         $formScroll.MaxHeight = [double]::PositiveInfinity
         $page.Form.Tag = $page
         $page.Form.Add_SizeChanged({ param($sender,$eventArgs) Update-EntraLayout $sender.Tag })
-    } else { $page.Form = [Windows.Controls.Primitives.UniformGrid]::new(); $page.Form.Columns = 2 }
+    }
     $formScroll.Content = $page.Form; [void]$layout.Children.Add($formScroll)
     $actions = [Windows.Controls.StackPanel]::new(); $actions.Orientation = 'Horizontal'; $actions.Margin = [Windows.Thickness]::new(0,5,0,12)
     if ($page.CompactForm) { $actions.Margin = [Windows.Thickness]::new(0,5,0,4) }
@@ -1153,6 +1176,7 @@ Add-EntraField $members 'MemberFile' 'Member text file' 'File'
 $groups = Add-EntraPage -Id 'Groups' -Section 'Groups' -Title 'Create Security Groups' -Description 'CSV group creation and nested membership' -RelativePath 'Create-AADGroups\Create-EntraSecurityGroupsFromCsv.ps1' -Modules @('Microsoft.Graph.Groups') -Scopes @('Group.ReadWrite.All','Directory.ReadWrite.All')
 Add-EntraField $groups 'CsvPath' 'Security groups CSV' 'File' -Tip 'Semicolon-delimited: GroupName;Description. Optional: MemberGroup, MemberGroupName, GroupMember or Member.'
 $previewButton = New-EntraButton -Text 'Preview CSV' -Tip 'Preview security groups CSV'
+$previewButton.Margin = [Windows.Thickness]::new(0,17,0,8); $previewButton.VerticalAlignment = 'Top'
 [void]$groups.Form.Children.Add($previewButton)
 $previewButton.Add_Click({
     try {
@@ -1313,13 +1337,16 @@ $startNavigation.IsChecked = $true
 $script:Window.FindName('ConnectButton').Add_Click({ Start-EntraOperation -Page $script:Pages[$script:PagesHost.SelectedIndex] -Kind 'Connect' })
 $script:Window.FindName('DisconnectButton').Add_Click({ Start-EntraOperation -Page $script:Pages[$script:PagesHost.SelectedIndex] -Kind 'Disconnect' })
 $script:Window.FindName('ThemeButton').Add_Click({
+    param($sender,$eventArgs)
     $colors = if ($script:IsDark) {
-        @{ BgBrush='#f5f6f8'; SurfaceBrush='#ffffff'; InputBgBrush='#ffffff'; TextBrush='#20252d'; SubTextBrush='#596575'; BorderBrush2='#d5dae1'; SelectionBrush='#fce7ea'; SuccessBrush='#147d55'; WarningBrush='#926200'; ErrorBrush='#b42332' }
+        @{ BgBrush='#f5f6f8'; SurfaceBrush='#ffffff'; InputBgBrush='#ffffff'; TextBrush='#20252d'; SubTextBrush='#596575'; BorderBrush2='#d5dae1'; SelectionBrush='#fce7ea'; SuccessBrush='#147d55'; WarningBrush='#926200'; ErrorBrush='#b42332'; SecondaryBrush='#eef1f5'; SecondaryBtnHover='#e8ecf1'; DisabledBackground='#eceff3'; DisabledBorder='#d5dae1'; DisabledForeground='#8a94a3' }
     } else {
-        @{ BgBrush='#191c22'; SurfaceBrush='#252b34'; InputBgBrush='#20252d'; TextBrush='#e6e9ef'; SubTextBrush='#9ca8b7'; BorderBrush2='#39424e'; SelectionBrush='#49272e'; SuccessBrush='#36c18f'; WarningBrush='#fbbf24'; ErrorBrush='#ff8791' }
+        @{ BgBrush='#191c22'; SurfaceBrush='#252b34'; InputBgBrush='#20252d'; TextBrush='#e6e9ef'; SubTextBrush='#9ca8b7'; BorderBrush2='#39424e'; SelectionBrush='#49272e'; SuccessBrush='#36c18f'; WarningBrush='#fbbf24'; ErrorBrush='#ff8791'; SecondaryBrush='#2c3541'; SecondaryBtnHover='#303946'; DisabledBackground='#30343b'; DisabledBorder='#454b54'; DisabledForeground='#8b93a1' }
     }
     foreach ($key in $colors.Keys) { $script:Window.Resources[$key] = [Windows.Media.SolidColorBrush]::new([Windows.Media.ColorConverter]::ConvertFromString($colors[$key])) }
     $script:IsDark = -not $script:IsDark
+    $sender.Content = if ($script:IsDark) { 'Light theme' } else { 'Dark theme' }
+    $sender.ToolTip = "Switch to the $($sender.Content.ToString().ToLowerInvariant())"
 })
 $script:Timer = [Windows.Threading.DispatcherTimer]::new()
 $script:Timer.Interval = [TimeSpan]::FromMilliseconds(200)
