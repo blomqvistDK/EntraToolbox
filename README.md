@@ -1,6 +1,6 @@
 # Entra Toolbox
 
-The existing six-page GUI is backed by standalone, parameter-driven feature scripts. Keep the whole `EntraToolbox` folder together when moving or copying it. Internal feature and worker paths resolve relative to the launcher, not the current working directory.
+The existing seven-page GUI is backed by standalone, parameter-driven feature scripts. Keep the whole `EntraToolbox` folder together when moving or copying it. Internal feature and worker paths resolve relative to the launcher, not the current working directory.
 
 ```text
 EntraToolbox/
@@ -10,6 +10,7 @@ EntraToolbox/
 |   |-- Create-AADGroups/Create-EntraSecurityGroupsFromCsv.ps1
 |   |-- Get-PrimaryPCFromEntraUsers/Get-PrimaryPCFromEntraUsers.ps1
 |   |-- Get-DevicesLastUser.ps1
+|   |-- Get-IntuneBitLockerKeyPresence.ps1
 |   |-- ExtensionAttributes/Set-ExtensionAttribute.ps1
 |   `-- Invoke-EntraDeviceCleanup.ps1
 |-- Shared/Invoke-EntraToolboxOperation.ps1
@@ -78,14 +79,30 @@ The GUI's left menu groups features under section headings in this order, and op
 | Groups | Create Security Groups | [Create-EntraSecurityGroupsFromCsv.ps1](Features/Create-AADGroups/Create-EntraSecurityGroupsFromCsv.ps1) | Creates/reuses groups and adds optional nested memberships |
 | Users | User Extension Attributes | [Set-ExtensionAttribute.ps1](Features/ExtensionAttributes/Set-ExtensionAttribute.ps1) | Sets/clears extension attributes; supports WhatIf |
 | Devices | Device Cleanup | [Invoke-EntraDeviceCleanup.ps1](Features/Invoke-EntraDeviceCleanup.ps1) | Inspects devices from a CSV, an Entra stale-device lookup or typed names, then disables or deletes selected cloud-device records |
+| Devices | BitLocker Key Presence | [Get-IntuneBitLockerKeyPresence.ps1](Features/Get-IntuneBitLockerKeyPresence.ps1) | Read-only presence and newest key creation-date lookup for Intune-managed Windows devices |
 
 `Shared/Invoke-EntraToolboxOperation.ps1` is the GUI's internal background runner for authentication, tenant verification, module loading, and result queuing. Feature scripts do not need to load the GUI or this runner to execute independently.
 
 ## Standalone Examples
 
-Supply the required inputs to avoid interactive file selection. All six features support `-PassThru` for structured results and `-SkipGraphConnect` to require an existing session with the necessary scopes. These switches do not grant permissions or make a write operation read-only. Where supported, `-NonInteractive` disables optional console prompts. Authentication may still be interactive without `-SkipGraphConnect`.
+Supply the required inputs to avoid interactive file selection. All seven features support `-PassThru` for structured results and `-SkipGraphConnect` to require an existing session with the necessary scopes. These switches do not grant permissions or make a write operation read-only. Where supported, `-NonInteractive` disables optional console prompts. Authentication may still be interactive without `-SkipGraphConnect`.
 
 Use `Get-Help` on a feature script for its complete parameters and CSV schema. Input paths and explicit output destinations remain caller-supplied; omitted output paths retain their existing defaults, including working-directory-based CSV exports.
+
+### BitLocker Key Presence
+
+```powershell
+.\Features\Get-IntuneBitLockerKeyPresence.ps1 -DeviceName 'PC-001'
+.\Features\Get-IntuneBitLockerKeyPresence.ps1 -CsvPath 'C:\Inputs\devices.csv' -PassThru
+.\Features\Get-IntuneBitLockerKeyPresence.ps1 -GroupNameOrId 'Windows Devices'
+.\Features\Get-IntuneBitLockerKeyPresence.ps1 -AllDevices -SkipGraphConnect -PassThru
+```
+
+The GUI's **Device source** supports tenant-wide **All devices**, exact **Device names**, **CSV file**, or direct device members of an **Entra group**. The population is Intune-managed Windows devices. Only **All devices** retrieves the tenant-wide Windows device and recovery-key metadata collections; the other sources query individual device identifiers and their key metadata. CSV input accepts `DeviceId`, `ManagedDeviceId` or `Id` (Intune managed-device ID or Entra device ID), or `DeviceName`, `ManagedDeviceName`, `Name` or `displayName`; IDs take precedence. Ambiguous names are skipped with a warning. Group input includes direct device members that also have an Intune managed-device record.
+
+Results include device name and IDs, `BitLockerKeyPresent`, `NewestKeyCreatedDateTime`, and `EntraLastSignInDateTime` (the approximate Entra device sign-in activity, not the Intune sync time). The GUI displays dates as `yyyy-MM-dd HH:mm:ss` UTC; pipeline values remain date objects. Entra activity can be delayed or unavailable. If a key has an invalid creation date, its presence is still reported, but the newest date is left empty with a warning. The feature requests only BitLocker key metadata; it never requests or returns the recovery-key value. It uses delegated Microsoft Graph permissions through the toolbox's existing sign-in, not a separate app registration. Required scopes are `BitlockerKey.ReadBasic.All`, `DeviceManagementManagedDevices.Read.All`, and `Device.Read.All`; group input additionally requires `Group.Read.All` and `GroupMember.Read.All`.
+
+The delegated caller must be the device's registered owner or have a supported Entra role for the BitLocker recovery-key list endpoint (for example Cloud Device Administrator, Helpdesk Administrator, Intune Service Administrator, Security Reader or Global Reader), in addition to the required consent. For details, see Microsoft's [List recoveryKeys permissions and behavior](https://learn.microsoft.com/en-us/graph/api/bitlocker-list-recoverykeys?view=graph-rest-1.0).
 
 ### Add Group Members
 

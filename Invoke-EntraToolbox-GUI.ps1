@@ -23,6 +23,7 @@
             Features\Create-AADGroups\Create-EntraSecurityGroupsFromCsv.ps1
             Features\Get-PrimaryPCFromEntraUsers\Get-PrimaryPCFromEntraUsers.ps1
             Features\Get-DevicesLastUser.ps1
+            Features\Get-IntuneBitLockerKeyPresence.ps1
             Features\Invoke-EntraDeviceCleanup.ps1
             Features\ExtensionAttributes\Set-ExtensionAttribute.ps1
             Shared\Invoke-EntraToolboxOperation.ps1
@@ -510,6 +511,12 @@ function Update-EntraForm {
             $Page.Fields.CsvPath.Visibility = if ($controls.Source.SelectedItem -eq 'CSV file') { 'Visible' } else { 'Collapsed' }
             $Page.Fields.GroupNameOrId.Visibility = if ($controls.Source.SelectedItem -eq 'Entra group') { 'Visible' } else { 'Collapsed' }
         }
+        'BitLocker' {
+            $Page.Fields.DeviceName.Visibility = if ($controls.Source.SelectedItem -eq 'Device names') { 'Visible' } else { 'Collapsed' }
+            $Page.Fields.CsvPath.Visibility = if ($controls.Source.SelectedItem -eq 'CSV file') { 'Visible' } else { 'Collapsed' }
+            $Page.Fields.GroupNameOrId.Visibility = if ($controls.Source.SelectedItem -eq 'Entra group') { 'Visible' } else { 'Collapsed' }
+            Update-EntraRunAvailability $Page
+        }
         'DeviceCleanup' {
             $sourceFields = @{ 'CSV file'='CsvPath'; 'Entra lookup'='InactivityDays'; 'Device names'='DeviceNames' }
             foreach ($source in $sourceFields.Keys) {
@@ -639,6 +646,30 @@ function Get-EntraInvocation {
                 ForEach-Object { [int]([string]$_.Content -replace '^extensionAttribute', '') })
             if ($selectedAttributes.Count) { $parameters.ExtensionAttributeNumbers = [int[]]$selectedAttributes }
         }
+        'BitLocker' {
+            switch ([string]$controls.Source.SelectedItem) {
+                'All devices' { $parameters.AllDevices = $true; $summary = 'Check BitLocker recovery-key presence for all Intune-managed Windows devices.' }
+                'Device names' {
+                    $names = @(Get-EntraLines $controls.DeviceName.Text)
+                    if (-not $names.Count) { throw 'Enter at least one device name.' }
+                    $parameters.DeviceName = [string[]]$names
+                    $summary = "Check BitLocker recovery-key presence for $($names.Count) device name(s)."
+                }
+                'CSV file' {
+                    $path = $controls.CsvPath.Text.Trim()
+                    [void](Read-EntraCsv -Path $path -Headers @('DeviceId','ManagedDeviceId','Id','DeviceName','ManagedDeviceName','Name','displayName') -AnyHeader)
+                    $parameters.CsvPath = $path
+                    $summary = 'Check BitLocker recovery-key presence for devices listed in the CSV.'
+                }
+                'Entra group' {
+                    $groupNameOrId = $controls.GroupNameOrId.Text.Trim()
+                    if (-not $groupNameOrId) { throw 'Enter an Entra group name or ID.' }
+                    $parameters.GroupNameOrId = $groupNameOrId
+                    $summary = "Check direct Intune-managed device members of Entra group '$groupNameOrId'."
+                }
+                default { throw 'Choose all devices, device names, an Entra group, or a CSV file.' }
+            }
+        }
         'Attributes' {
             if ($controls.Source.SelectedItem -eq 'CSV file') {
                 $parameters.CsvPath = $controls.CsvPath.Text.Trim()
@@ -689,6 +720,7 @@ function Get-EntraRequirements {
     }
     if ($Page.Id -eq 'PrimaryPC' -and ($Parameters['OnlyIntuneDevices'] -or ($Parameters.Count -eq 0 -and $Page.Controls.OnlyIntuneDevices.IsChecked))) { $scopes += 'DeviceManagementManagedDevices.Read.All' }
     if ($Page.Id -eq 'LastUser' -and $Parameters.GroupNameOrId) { $scopes += @('Device.Read.All','Group.Read.All','GroupMember.Read.All') }
+    if ($Page.Id -eq 'BitLocker' -and $Parameters.GroupNameOrId) { $scopes += @('Group.Read.All','GroupMember.Read.All') }
     return @{ Modules=@($modules | Select-Object -Unique); Scopes=$scopes }
 }
 
@@ -843,6 +875,14 @@ function Update-EntraRunAvailability {
         $sourceFields = @{ 'Group name'='GroupName'; 'Group ID'='GroupId'; 'User CSV'='CsvPath'; 'User UPNs'='UserPrincipalName' }
         $selectedField = $sourceFields[[string]$Page.Controls.Source.SelectedItem]
         $hasInput = $selectedField -and -not [string]::IsNullOrWhiteSpace($Page.Controls[$selectedField].Text)
+    } elseif ($Page.Id -eq 'BitLocker') {
+        switch ([string]$Page.Controls.Source.SelectedItem) {
+            'All devices' { $hasInput = $true }
+            'Device names' { $hasInput = @(Get-EntraLines $Page.Controls.DeviceName.Text).Count -gt 0 }
+            'CSV file' { $hasInput = -not [string]::IsNullOrWhiteSpace($Page.Controls.CsvPath.Text) }
+            'Entra group' { $hasInput = -not [string]::IsNullOrWhiteSpace($Page.Controls.GroupNameOrId.Text) }
+            default { $hasInput = $false }
+        }
     }
     $Page.Run.IsEnabled = -not $Busy -and $Page.Form.IsEnabled -and $Page.Available -and $hasInput
 }
@@ -1083,6 +1123,11 @@ function Add-EntraPage {
         param($sender,$eventArgs)
         $eventArgs.Column.MaxWidth = 420; $eventArgs.Column.MinWidth = 110
         if ($eventArgs.Column -is [Windows.Controls.DataGridTextColumn]) {
+            if ($sender.Tag -eq 'BitLocker' -and $eventArgs.PropertyName -in @('NewestKeyCreatedDateTime','EntraLastSignInDateTime')) {
+                $eventArgs.Column.Binding.StringFormat = 'yyyy-MM-dd HH:mm:ss'
+                $eventArgs.Column.Binding.ConverterCulture = [Globalization.CultureInfo]::InvariantCulture
+                $eventArgs.Column.Header = "$($eventArgs.PropertyName) (UTC)"
+            }
             $textStyle = [Windows.Style]::new([Windows.Controls.TextBlock])
             [void]$textStyle.Setters.Add([Windows.Setter]::new([Windows.FrameworkElement]::MarginProperty,[Windows.Thickness]::new(7,5,7,5)))
             [void]$textStyle.Setters.Add([Windows.Setter]::new([Windows.Controls.TextBlock]::TextTrimmingProperty,[Windows.TextTrimming]::CharacterEllipsis))
@@ -1252,6 +1297,13 @@ foreach ($name in @('Device Name','Join Type','Enabled','Intune managed','Autopi
     $column.ElementStyle = $textStyle
     [void]$cleanup.Table.Columns.Add($column)
 }
+$bitLocker = Add-EntraPage -Id 'BitLocker' -Section 'Devices' -Title 'BitLocker Key Presence' -Description 'Check recovery-key presence, newest key creation date, and Entra last sign-in for Intune-managed Windows devices' -RelativePath 'Get-IntuneBitLockerKeyPresence.ps1' -Scopes @('BitlockerKey.ReadBasic.All','DeviceManagementManagedDevices.Read.All','Device.Read.All')
+$bitLocker.Table.Tag = 'BitLocker'
+Add-EntraField $bitLocker 'Source' 'Device source' 'Choice' @('Choose a source','All devices','Device names','CSV file','Entra group')
+Add-EntraField $bitLocker 'DeviceName' 'Device names' 'Lines' -Tip 'One exact Intune-managed Windows device name per line.'
+Add-EntraField $bitLocker 'CsvPath' 'Device CSV' 'File' -Tip 'CSV with DeviceId, ManagedDeviceId or Id; or DeviceName, ManagedDeviceName, Name or displayName. Device IDs take precedence.'
+Add-EntraField $bitLocker 'GroupNameOrId' 'Entra group name or ID' -Tip 'Only direct device members that are Intune-managed Windows devices are checked.'
+
 $cleanup.DeleteSelected = New-EntraButton -Text 'Delete selected' -Tip 'Delete selected eligible cloud devices' -Glyph ([string][char]0xE74D)
 $cleanup.DeleteSelected.IsEnabled = $false; $cleanup.DeleteSelected.Tag = $cleanup
 [void]$cleanup.Actions.Children.Insert(1,$cleanup.DeleteSelected)
@@ -1303,6 +1355,11 @@ foreach ($key in @('NameFilter','JoinFilter','ManagedFilter','DateFrom','DateTo'
 foreach ($page in $script:Pages) {
     if ($page.Id -eq 'PrimaryPC') {
         foreach ($key in @('GroupName','GroupId','CsvPath','UserPrincipalName')) {
+            $page.Controls[$key].Tag = $page
+            $page.Controls[$key].Add_TextChanged({ param($sender,$eventArgs) Update-EntraRunAvailability $sender.Tag })
+        }
+    } elseif ($page.Id -eq 'BitLocker') {
+        foreach ($key in @('DeviceName','CsvPath','GroupNameOrId')) {
             $page.Controls[$key].Tag = $page
             $page.Controls[$key].Add_TextChanged({ param($sender,$eventArgs) Update-EntraRunAvailability $sender.Tag })
         }

@@ -25,6 +25,7 @@ $sourcePaths = @(
     'Features\Create-AADGroups\Create-EntraSecurityGroupsFromCsv.ps1',
     'Features\Get-PrimaryPCFromEntraUsers\Get-PrimaryPCFromEntraUsers.ps1',
     'Features\Get-DevicesLastUser.ps1',
+    'Features\Get-IntuneBitLockerKeyPresence.ps1',
     'Features\Invoke-EntraDeviceCleanup.ps1',
     'Features\ExtensionAttributes\Set-ExtensionAttribute.ps1'
 )
@@ -49,12 +50,12 @@ try {
     try {
         $portableLauncher = Join-Path $portableRoot 'Invoke-EntraToolbox-GUI.ps1'
         $portableUi = . $portableLauncher -ValidateOnly
-        Assert-EntraTest ($portableUi.PageCount -eq 6 -and $portableUi.MissingScripts -eq 0) 'Copied toolbox resolves all six features from another directory containing spaces'
+        Assert-EntraTest ($portableUi.PageCount -eq 7 -and $portableUi.MissingScripts -eq 0) 'Copied toolbox resolves all seven features from another directory containing spaces'
         Assert-EntraTest (@($portableUi.Pages | Where-Object { -not $_.Path.StartsWith((Join-Path $portableRoot 'Features'),[StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) 'Copied toolbox uses only its bundled feature paths'
         $portableUi.Window.Close()
         $portableUi = $null
         $customUi = . $portableLauncher -ScriptsRoot $customRoot -ValidateOnly
-        Assert-EntraTest ($customUi.PageCount -eq 6 -and $customUi.MissingScripts -eq 0) 'ScriptsRoot override retains the existing nested feature layout'
+        Assert-EntraTest ($customUi.PageCount -eq 7 -and $customUi.MissingScripts -eq 0) 'ScriptsRoot override retains the existing nested feature layout'
         Assert-EntraTest (@($customUi.Pages | Where-Object { -not $_.Path.StartsWith($customRoot,[StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) 'Custom feature root does not change bundled Shared worker resolution'
         $customUi.Window.Close()
         $customUi = $null
@@ -141,7 +142,7 @@ Assert-EntraTest ($statusLight.Fill.Color -eq $ui.Window.Resources['ErrorBrush']
         $page.Activity.IsExpanded = $false
     }
 }
-Assert-EntraTest ($ui.PageCount -eq 6 -and $ui.MissingScripts -eq 0) 'Six pages and companion script paths'
+Assert-EntraTest ($ui.PageCount -eq 7 -and $ui.MissingScripts -eq 0) 'Seven pages and companion script paths'
 $launcherHelp = Get-Content -LiteralPath (Join-Path $testRoot 'Invoke-EntraToolbox-GUI.ps1') -Raw
 $launcherHelp = $launcherHelp.Substring(0,$launcherHelp.IndexOf('#>'))
 foreach ($descriptor in $ui.Pages) {
@@ -152,7 +153,7 @@ Assert-EntraTest ($ui.Window.FindName('PageTitle').Text -eq 'Find Primary PCs') 
 $navLayout = @(foreach ($child in $script:Navigation.Children) {
     if ($child -is [Windows.Controls.TextBlock]) { "[$($child.Text)]" } else { foreach ($item in $child.Children) { $item.Content } }
 }) -join '|'
-Assert-EntraTest ($navLayout -eq '[USER-DEVICE AFFINITY]|Find Primary PCs|Device Last User(s)|[GROUPS]|Add Group Members|Create Security Groups|[USERS]|User Extension Attributes|[DEVICES]|Device Cleanup') "Menu groups features under section headings: $navLayout"
+Assert-EntraTest ($navLayout -eq '[USER-DEVICE AFFINITY]|Find Primary PCs|Device Last User(s)|[GROUPS]|Add Group Members|Create Security Groups|[USERS]|User Extension Attributes|[DEVICES]|Device Cleanup|BitLocker Key Presence') "Menu groups features under section headings: $navLayout"
 Assert-EntraTest (@($ui.Pages | Where-Object { $_.Navigation.IsChecked }).Id -join ',' -eq 'PrimaryPC') 'Startup checks only the first menu item'
 $themeButton = $ui.Window.FindName('ThemeButton')
 $themeButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
@@ -166,6 +167,7 @@ $primaryPage = $ui.Pages | Where-Object { $_.Id -eq 'PrimaryPC' }
 $lastPage = $ui.Pages | Where-Object { $_.Id -eq 'LastUser' }
 $attributePage = $ui.Pages | Where-Object { $_.Id -eq 'Attributes' }
 $cleanupPage = $ui.Pages | Where-Object { $_.Id -eq 'DeviceCleanup' }
+$bitLockerPage = $ui.Pages | Where-Object { $_.Id -eq 'BitLocker' }
 Assert-EntraTest ($cleanupPage.Table.Columns.Count -eq 8 -and $cleanupPage.Controls.Preview.IsChecked -and -not $cleanupPage.DeleteSelected.IsEnabled -and -not $cleanupPage.DisableSelected.IsEnabled) 'Cleanup columns, preview default and disabled deletion'
 Assert-EntraTest (-not $cleanupPage.Controls.DeleteAutopilotRegistration.IsChecked) 'Cleanup keeps Autopilot registration by default'
 Assert-EntraTest ($cleanupPage.Controls.Source.SelectedItem -eq 'CSV file' -and $cleanupPage.Fields.CsvPath.Visibility -eq 'Visible' -and $cleanupPage.Fields.InactivityDays.Visibility -eq 'Collapsed' -and $cleanupPage.Fields.DeviceNames.Visibility -eq 'Collapsed') 'Cleanup defaults to the CSV source'
@@ -233,6 +235,26 @@ $requirements = Get-EntraRequirements $lastPage $mapping.Parameters
 Assert-EntraTest ($mapping.Parameters.GroupNameOrId -eq 'Device Group' -and $lastPage.Fields.GroupNameOrId.Visibility -eq 'Visible') 'Device Last User accepts an Entra group name in the GUI'
 Assert-EntraTest ('Device.Read.All' -in $requirements.Scopes -and 'Group.Read.All' -in $requirements.Scopes -and 'GroupMember.Read.All' -in $requirements.Scopes) 'Device Last User requests group/device scopes only for group input'
 Assert-EntraTest ($lastPage.Navigation.Content -eq 'Device Last User(s)' -and $mapping.Parameters.UserMode -eq 'Latest') 'Device Last User(s) defaults to latest user selection'
+$bitLockerPage.Controls.Source.SelectedItem = 'Choose a source'
+$bitLockerRejected = $false
+try { [void](Get-EntraInvocation $bitLockerPage) } catch { $bitLockerRejected = $_.Exception.Message -like 'Choose all devices*' }
+Assert-EntraTest ($bitLockerRejected -and -not $bitLockerPage.Run.IsEnabled) 'BitLocker lookup requires an explicit device source'
+$bitLockerPage.Controls.Source.SelectedItem = 'All devices'
+$bitLockerMapping = Get-EntraInvocation $bitLockerPage
+$bitLockerRequirements = Get-EntraRequirements $bitLockerPage $bitLockerMapping.Parameters
+Assert-EntraTest ($bitLockerPage.Run.IsEnabled -and $bitLockerMapping.Parameters.AllDevices -and 'BitlockerKey.ReadBasic.All' -in $bitLockerRequirements.Scopes -and 'DeviceManagementManagedDevices.Read.All' -in $bitLockerRequirements.Scopes -and 'Device.Read.All' -in $bitLockerRequirements.Scopes) 'BitLocker lookup requests delegated key metadata, Intune, and Entra device read scopes'
+$bitLockerPage.Controls.Source.SelectedItem = 'Device names'
+Assert-EntraTest (-not $bitLockerPage.Run.IsEnabled) 'BitLocker device-name source requires a nonempty name'
+$bitLockerPage.Controls.DeviceName.Text = " PC-1 `r`n`r`nPC-2"
+$bitLockerMapping = Get-EntraInvocation $bitLockerPage
+Assert-EntraTest ($bitLockerPage.Run.IsEnabled -and ($bitLockerMapping.Parameters.DeviceName -join ',') -eq 'PC-1,PC-2' -and $bitLockerPage.Fields.DeviceName.Visibility -eq 'Visible') 'BitLocker device-name input trims and passes multiple names'
+$bitLockerPage.Controls.Source.SelectedItem = 'Entra group'
+$bitLockerPage.Controls.GroupNameOrId.Text = 'Device Group'
+$bitLockerMapping = Get-EntraInvocation $bitLockerPage
+$bitLockerRequirements = Get-EntraRequirements $bitLockerPage $bitLockerMapping.Parameters
+Assert-EntraTest ($bitLockerMapping.Parameters.GroupNameOrId -eq 'Device Group' -and 'Group.Read.All' -in $bitLockerRequirements.Scopes -and 'GroupMember.Read.All' -in $bitLockerRequirements.Scopes -and 'Device.Read.All' -in $bitLockerRequirements.Scopes) 'BitLocker group lookup adds only the required delegated group/device scopes'
+$bitLockerPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+Assert-EntraTest ($bitLockerPage.Controls.Source.SelectedItem -eq 'Choose a source' -and $bitLockerPage.Fields.GroupNameOrId.Visibility -eq 'Collapsed') 'BitLocker reset restores explicit source selection'
 $attributeChecks = $lastPage.Controls.ExtensionAttributeNumbers.Children
 $attributeState = $lastPage.Controls.ExtensionAttributeNumbers.Tag
 Assert-EntraTest ($attributeChecks.Count -eq 15 -and ($attributeChecks.Content -join ',') -eq ((1..15 | ForEach-Object { "extensionAttribute$_" }) -join ',') -and -not $mapping.Parameters.ContainsKey('ExtensionAttributeNumbers')) 'All 15 optional attribute checkboxes start unselected and omit the parameter'
@@ -451,6 +473,160 @@ $global:EntraMockState = @{
 $tempDirectory = Join-Path ([IO.Path]::GetTempPath()) ('EntraToolboxTests-' + [guid]::NewGuid())
 [void](New-Item -Path $tempDirectory -ItemType Directory)
 try {
+    $bitLockerCsv = Join-Path $tempDirectory 'BitLockerDevices.csv'
+    @(
+        [pscustomobject]@{ DeviceId='managed-2'; DeviceName='' }
+        [pscustomobject]@{ DeviceId=''; DeviceName='PC-01' }
+    ) | Export-Csv -LiteralPath $bitLockerCsv -NoTypeInformation
+    $bitLockerPage.Controls.Source.SelectedItem = 'CSV file'
+    $bitLockerPage.Controls.CsvPath.Text = $bitLockerCsv
+    $bitLockerMapping = Get-EntraInvocation $bitLockerPage
+    Assert-EntraTest ($bitLockerMapping.Parameters.CsvPath -eq $bitLockerCsv -and $bitLockerPage.Fields.CsvPath.Visibility -eq 'Visible') 'BitLocker CSV input validates and passes a device CSV'
+    & {
+        if (-not ('BitLockerTestHttpException' -as [type])) {
+            Add-Type -TypeDefinition 'public class BitLockerTestHttpException : System.Exception { public int ResponseStatusCode { get; set; } public BitLockerTestHttpException(int status) : base("Mock Graph failure") { ResponseStatusCode = status; } }'
+        }
+        $deviceAadId = 'aaaaaaaa-0000-0000-0000-000000000001'
+        $deviceAadId2 = 'aaaaaaaa-0000-0000-0000-000000000002'
+        $bitLockerState = @{ Requests=[Collections.Generic.List[string]]::new(); InvalidDate=$false; ActivityMode='Normal' }
+        function Get-MgContext {
+            [pscustomobject]@{ Scopes=@('BitlockerKey.ReadBasic.All','DeviceManagementManagedDevices.Read.All','Device.Read.All','Group.Read.All','GroupMember.Read.All') }
+        }
+        function Invoke-MgGraphRequest {
+            [CmdletBinding()]param($Method,$Uri,$OutputType)
+            [void]$bitLockerState.Requests.Add([string]$Uri)
+            if ($Uri -like '*deviceManagement/managedDevices*') {
+                $decoded = [uri]::UnescapeDataString([string]$Uri)
+                if ($decoded -like '*/managedDevices/managed-2?*') {
+                    return [pscustomobject]@{ id='managed-2'; deviceName='PC-02'; azureADDeviceId=$deviceAadId2; operatingSystem='Windows' }
+                }
+                if ($decoded -like '*/managedDevices/*?*') {
+                    if ($decoded -like '*/managedDevices/forbidden?*') { throw [BitLockerTestHttpException]::new(403) }
+                    throw [BitLockerTestHttpException]::new(404)
+                }
+                if ($decoded -match "\`$filter=(deviceName|id|azureADDeviceId) eq '((?:[^']|'')*)'") {
+                    $property = $Matches[1]
+                    $value = $Matches[2].Replace("''", "'")
+                    $candidates = @(
+                        [pscustomobject]@{ id='managed-1'; deviceName='PC-01'; azureADDeviceId=$deviceAadId; operatingSystem='Windows' }
+                        [pscustomobject]@{ id='managed-2'; deviceName='PC-02'; azureADDeviceId=$deviceAadId2; operatingSystem='Windows' }
+                    )
+                    return [pscustomobject]@{ value=@($candidates | Where-Object { $_.$property -eq $value }); '@odata.nextLink'=$null }
+                }
+                if ($Uri -like '*skiptoken=devices*') {
+                    return [pscustomobject]@{
+                        value=@([pscustomobject]@{ id='managed-2'; deviceName='PC-02'; azureADDeviceId=$deviceAadId2 })
+                        '@odata.nextLink'=$null
+                    }
+                }
+                return [pscustomobject]@{
+                    value=@([pscustomobject]@{ id='managed-1'; deviceName='PC-01'; azureADDeviceId=$deviceAadId })
+                    '@odata.nextLink'='https://graph.microsoft.com/v1.0/deviceManagement/managedDevices?$skiptoken=devices'
+                }
+            }
+            if ($Uri -like '*informationProtection/bitlocker/recoveryKeys*') {
+                $decoded = [uri]::UnescapeDataString([string]$Uri)
+                if ($decoded -match "\`$filter=deviceId eq '([^']+)'") {
+                    if ($Matches[1] -eq $deviceAadId2) { return [pscustomobject]@{ value=@(); '@odata.nextLink'=$null } }
+                    if ($Matches[1] -ne $deviceAadId) { throw "Unexpected device ID in request: $Uri" }
+                    $date = if ($bitLockerState.InvalidDate) { 'invalid' } else { [datetimeoffset]'2026-11-01T00:00:00Z' }
+                    return [pscustomobject]@{ value=@([pscustomobject]@{ deviceId=$deviceAadId; createdDateTime=$date }); '@odata.nextLink'=$null }
+                }
+                if ($Uri -like '*skiptoken=keys*') {
+                    return [pscustomobject]@{
+                        value=@([pscustomobject]@{ deviceId=$deviceAadId; createdDateTime='2026-11-01T00:00:00Z'; key='DO-NOT-RETURN' })
+                        '@odata.nextLink'=$null
+                    }
+                }
+                return [pscustomobject]@{
+                    value=@([pscustomobject]@{ deviceId=$deviceAadId; createdDateTime='2026-10-01T00:00:00Z'; key='DO-NOT-RETURN' })
+                    '@odata.nextLink'='https://graph.microsoft.com/v1.0/informationProtection/bitlocker/recoveryKeys?$skiptoken=keys'
+                }
+            }
+            if ($Uri -like '*/v1.0/devices?*') {
+                $decoded = [uri]::UnescapeDataString([string]$Uri)
+                $activity = if ($bitLockerState.ActivityMode -eq 'Invalid') { 'invalid' } else { '2026-11-02T10:30:45+02:00' }
+                $device = [pscustomobject]@{ deviceId=$deviceAadId; approximateLastSignInDateTime=$activity }
+                if ($decoded -match "\`$filter=deviceId eq '([^']+)'") {
+                    if ($Matches[1] -eq $deviceAadId2) { return [pscustomobject]@{ value=@([pscustomobject]@{ deviceId=$deviceAadId2; approximateLastSignInDateTime=$null }); '@odata.nextLink'=$null } }
+                    if ($bitLockerState.ActivityMode -eq 'Missing') { return [pscustomobject]@{ value=@(); '@odata.nextLink'=$null } }
+                    if ($bitLockerState.ActivityMode -eq 'Duplicate') { return [pscustomobject]@{ value=@($device,$device); '@odata.nextLink'=$null } }
+                    return [pscustomobject]@{ value=@($device); '@odata.nextLink'=$null }
+                }
+                if ($decoded -like '*skiptoken=entra*') {
+                    return [pscustomobject]@{ value=@([pscustomobject]@{ deviceId=$deviceAadId2; approximateLastSignInDateTime=$null }); '@odata.nextLink'=$null }
+                }
+                return [pscustomobject]@{ value=@($device); '@odata.nextLink'='https://graph.microsoft.com/v1.0/devices?$skiptoken=entra' }
+            }
+            if ($Uri -like '*groups/group-1/members*') {
+                return [pscustomobject]@{
+                    value=@(
+                        [pscustomobject]@{ '@odata.type'='#microsoft.graph.device'; id='entra-2'; deviceId=$deviceAadId2 },
+                        [pscustomobject]@{ '@odata.type'='#microsoft.graph.user'; id='user-1'; deviceId=$deviceAadId }
+                    )
+                    '@odata.nextLink'=$null
+                }
+            }
+            if ($Uri -like '*groups?*') {
+                return [pscustomobject]@{ value=@([pscustomobject]@{ id='group-1'; displayName='Device Group' }); '@odata.nextLink'=$null }
+            }
+            throw "Unexpected BitLocker test request: $Uri"
+        }
+        $bitLockerRows = @(& $bitLockerPage.Path -AllDevices -SkipGraphConnect -PassThru)
+        Assert-EntraTest ($bitLockerRows.Count -eq 2 -and $bitLockerRows[0].DeviceName -eq 'PC-01' -and $bitLockerRows[0].BitLockerKeyPresent -and $bitLockerRows[0].NewestKeyCreatedDateTime -eq [datetimeoffset]'2026-11-01T00:00:00Z' -and $bitLockerRows[0].EntraLastSignInDateTime -eq [datetimeoffset]'2026-11-02T08:30:45Z' -and -not $bitLockerRows[1].BitLockerKeyPresent -and $null -eq $bitLockerRows[1].NewestKeyCreatedDateTime -and $null -eq $bitLockerRows[1].EntraLastSignInDateTime) 'BitLocker results correlate paged keys and Entra activity, normalize times to UTC, and preserve missing values'
+        Assert-EntraTest (-not ($bitLockerRows[0].PSObject.Properties.Name -contains 'key') -and @($bitLockerState.Requests | Where-Object { $_ -like '*informationProtection/bitlocker/recoveryKeys*' -and $_ -match '\$select=([^&]*,)?key(,|&|$)' }).Count -eq 0) 'BitLocker lookup never requests or returns recovery-key values'
+        $bitLockerPage.Navigation.IsChecked = $true
+        $bitLockerPage.Results.Clear(); $bitLockerPage.Results.Add($bitLockerRows[0]); Update-EntraResults $bitLockerPage
+        $ui.Window.UpdateLayout()
+        $dateColumns = @($bitLockerPage.Table.Columns | Where-Object { $_.Header -in @('NewestKeyCreatedDateTime (UTC)','EntraLastSignInDateTime (UTC)') })
+        Assert-EntraTest ($dateColumns.Count -eq 2 -and @($dateColumns | Where-Object { $_.Binding.StringFormat -ne 'yyyy-MM-dd HH:mm:ss' -or $_.Binding.ConverterCulture -ne [Globalization.CultureInfo]::InvariantCulture }).Count -eq 0) 'BitLocker grid formats both UTC date columns readably while preserving date objects'
+        foreach ($column in $dateColumns) {
+            $bitLockerPage.Table.ScrollIntoView($bitLockerRows[0], $column)
+            $ui.Window.UpdateLayout()
+            $expected = if ($column.Header -like 'Newest*') { '2026-11-01 00:00:00' } else { '2026-11-02 08:30:45' }
+            $cell = $column.GetCellContent($bitLockerRows[0])
+            Assert-EntraTest ($null -ne $cell -and $cell.Text -eq $expected) "BitLocker grid displays $($column.Header) as $expected"
+        }
+        $bitLockerState.Requests.Clear()
+        $bitLockerRows = @(& $bitLockerPage.Path -DeviceName 'PC-02' -SkipGraphConnect -PassThru)
+        Assert-EntraTest ($bitLockerRows.Count -eq 1 -and $bitLockerRows[0].DeviceName -eq 'PC-02' -and -not $bitLockerRows[0].BitLockerKeyPresent) 'BitLocker device-name input resolves an exact Intune device'
+        $decodedRequests = @($bitLockerState.Requests | ForEach-Object { [uri]::UnescapeDataString($_) })
+        Assert-EntraTest ($decodedRequests.Count -eq 3 -and $decodedRequests[0].Contains("`$filter=deviceName eq 'PC-02'") -and $decodedRequests[1].Contains("`$filter=deviceId eq '$deviceAadId2'") -and $decodedRequests[2].Contains("/devices?`$filter=deviceId eq '$deviceAadId2'")) 'Single-device BitLocker lookup filters Intune, key metadata, and Entra activity on Graph'
+        $bitLockerState.Requests.Clear()
+        $bitLockerRows = @(& $bitLockerPage.Path -DeviceName 'PC-01' -SkipGraphConnect -PassThru)
+        Assert-EntraTest ($bitLockerRows[0].BitLockerKeyPresent -and $bitLockerRows[0].NewestKeyCreatedDateTime -eq [datetimeoffset]'2026-11-01T00:00:00Z') 'Filtered BitLocker lookup handles a typed Graph creation date'
+        $bitLockerState.InvalidDate = $true
+        $bitLockerRows = @(& $bitLockerPage.Path -DeviceName 'PC-01' -SkipGraphConnect -PassThru -WarningAction SilentlyContinue)
+        Assert-EntraTest ($bitLockerRows[0].BitLockerKeyPresent -and $null -eq $bitLockerRows[0].NewestKeyCreatedDateTime) 'A key with an invalid date is still reported as present'
+        $bitLockerState.InvalidDate = $false
+        foreach ($mode in @('Missing','Duplicate','Invalid')) {
+            $bitLockerState.ActivityMode = $mode
+            $warnings = @()
+            $bitLockerRows = @(& $bitLockerPage.Path -DeviceName 'PC-01' -SkipGraphConnect -PassThru -WarningVariable warnings -WarningAction SilentlyContinue)
+            Assert-EntraTest ($null -eq $bitLockerRows[0].EntraLastSignInDateTime -and $warnings.Count -gt 0) "BitLocker warns and leaves Entra activity empty for $mode data"
+        }
+        $bitLockerState.ActivityMode = 'Normal'
+        $bitLockerState.Requests.Clear()
+        $bitLockerRows = @(& $bitLockerPage.Path -CsvPath $bitLockerCsv -SkipGraphConnect -PassThru)
+        Assert-EntraTest ($bitLockerRows.Count -eq 2 -and ($bitLockerRows.ManagedDeviceId -join ',') -eq 'managed-1,managed-2') 'BitLocker CSV resolves managed-device IDs and device names'
+        Assert-EntraTest (@($bitLockerState.Requests | Where-Object { $_ -notlike '*$filter*' -and $_ -notlike '*/managedDevices/managed-2?*' }).Count -eq 0) 'BitLocker CSV lookup never requests a tenant-wide device or key collection'
+        @([pscustomobject]@{ DeviceId=$deviceAadId; DeviceName='' }) | Export-Csv -LiteralPath $bitLockerCsv -NoTypeInformation
+        $bitLockerRows = @(& $bitLockerPage.Path -CsvPath $bitLockerCsv -SkipGraphConnect -PassThru)
+        Assert-EntraTest ($bitLockerRows.Count -eq 1 -and $bitLockerRows[0].ManagedDeviceId -eq 'managed-1') 'BitLocker CSV resolves an Entra device ID after an Intune ID 404'
+        @([pscustomobject]@{ DeviceId='forbidden'; DeviceName='' }) | Export-Csv -LiteralPath $bitLockerCsv -NoTypeInformation
+        $bitLockerForbidden = $false
+        try { & $bitLockerPage.Path -CsvPath $bitLockerCsv -SkipGraphConnect -PassThru | Out-Null } catch { $bitLockerForbidden = $_.Exception.ResponseStatusCode -eq 403 }
+        Assert-EntraTest $bitLockerForbidden 'BitLocker CSV propagates non-404 managed-device lookup errors'
+        $bitLockerState.Requests.Clear()
+        $bitLockerRows = @(& $bitLockerPage.Path -GroupNameOrId 'Device Group' -SkipGraphConnect -PassThru)
+        Assert-EntraTest ($bitLockerRows.Count -eq 1 -and $bitLockerRows[0].ManagedDeviceId -eq 'managed-2') 'BitLocker Entra group lookup includes only direct device members present in Intune'
+        Assert-EntraTest (@($bitLockerState.Requests | Where-Object { ($_ -like '*managedDevices*' -or $_ -like '*bitlocker/recoveryKeys*') -and $_ -notlike '*$filter*' }).Count -eq 0) 'BitLocker group lookup never requests a tenant-wide device or key collection'
+        $scopeRejected = $false
+        function Get-MgContext { [pscustomobject]@{ Scopes=@('DeviceManagementManagedDevices.Read.All') } }
+        try { & $bitLockerPage.Path -DeviceName 'PC-01' -SkipGraphConnect | Out-Null } catch { $scopeRejected = $_.Exception.Message -like '*existing Graph session*BitlockerKey.ReadBasic.All*' }
+        Assert-EntraTest $scopeRejected 'BitLocker standalone lookup enforces the delegated key metadata permission'
+    }
+
     $memberRows = @(& $memberPage.Path -TargetGroupName 'Target' -MemberNames 'Member' -MemberType Groups -SkipGraphConnect -PassThru -WhatIf)
     Assert-EntraTest ($memberRows.Count -eq 1 -and $memberRows[0].Status -eq 'WhatIf' -and $global:EntraMockState.Writes -eq 0) 'Members WhatIf returns objects and never writes'
     $attributeRows = @(& $attributePage.Path -UserPrincipalName 'user@example.test' -AttributeNumber 5 -Value 'Project' -SkipGraphConnect -NonInteractive -PassThru -WhatIf)
