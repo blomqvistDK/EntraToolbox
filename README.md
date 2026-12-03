@@ -31,6 +31,13 @@ Install-Module Microsoft.Graph.Users -Scope CurrentUser
 Install-Module Microsoft.Graph.Identity.DirectoryManagement -Scope CurrentUser
 ```
 
+For **User Authentication Methods**, install these optional modules only when using a Log Analytics workspace:
+
+```powershell
+Install-Module Az.Accounts -Scope CurrentUser
+Install-Module Az.OperationalInsights -Scope CurrentUser
+```
+
 `Microsoft.Graph.Reports` is additionally required when using Find Primary PCs with `-DeviceSource SignInLogs` or `-SignInFallback`:
 
 ```powershell
@@ -78,6 +85,7 @@ The GUI's left menu groups features under section headings in this order, and op
 | Groups | Add Group Members | [Add-MembersToEntraGroup.ps1](Features/Add-MembersToAADGroup/Add-MembersToEntraGroup.ps1) | Adds users, devices, or groups; supports WhatIf |
 | Groups | Create Security Groups | [Create-EntraSecurityGroupsFromCsv.ps1](Features/Create-AADGroups/Create-EntraSecurityGroupsFromCsv.ps1) | Creates/reuses groups and adds optional nested memberships |
 | Users | User Extension Attributes | [Set-ExtensionAttribute.ps1](Features/ExtensionAttributes/Set-ExtensionAttribute.ps1) | Sets/clears extension attributes; supports WhatIf |
+| Users | User Authentication Methods | [Get-UserAuthMethodReport.ps1](Features/Get-UserAuthMethodReport.ps1) | Read-only MFA registration and method report; optional Log Analytics registration events and second-factor sign-in history |
 | Devices | Device Cleanup | [Invoke-EntraDeviceCleanup.ps1](Features/Invoke-EntraDeviceCleanup.ps1) | Inspects devices from a CSV, an Entra stale-device lookup or typed names, then disables or deletes selected cloud-device records |
 | Devices | BitLocker Key Presence | [Get-IntuneBitLockerKeyPresence.ps1](Features/Get-IntuneBitLockerKeyPresence.ps1) | Read-only presence and newest key creation-date lookup for Intune-managed Windows devices |
 
@@ -190,32 +198,35 @@ Use `-CsvPath` instead of device names for CSV input. `-GroupNameOrId` accepts a
 
 `-CsvPath` supports multiple users. Remove `-WhatIf` only when ready to set or clear values.
 
+### User Authentication Methods
+
+```powershell
+.\Features\Get-UserAuthMethodReport.ps1
+.\Features\Get-UserAuthMethodReport.ps1 -LogAnalyticsWorkspaceId '00000000-0000-0000-0000-000000000000' -RegistrationLookbackDays 730 -SignInLookbackDays 180
+```
+
+The GUI's **User Authentication Methods** page returns one row per Entra user to the existing results grid; use **Export results** to save CSV. The workspace ID is blank by default. Leave it blank to query Microsoft Graph only and avoid Azure sign-in and the Az modules. When supplied, the ID must be a workspace GUID; the feature signs in to Azure PowerShell for that tenant and queries the workspace.
+
+The report includes Graph MFA/SSPR registration status, registered and preferred methods, per-method details, available Graph registration dates, and last successful sign-in. Graph only returns registration dates for some method types, so other methods may show **date unknown**. The first/last security-info registration audit events and last observed sign-in where a non-password factor succeeded are available only from Log Analytics. Their lookback windows default to 365 and 90 days respectively and accept 1-730 days; actual history depends on workspace retention and permissions. If Log Analytics is blank, unavailable, or a query fails, its columns show `N/A` and the activity log reports the reason.
+
+Graph access requires delegated `User.Read.All`, `AuditLog.Read.All` and `UserAuthenticationMethod.Read.All`, plus an Entra role able to read other users' authentication methods. Log Analytics additionally requires `Az.Accounts`, `Az.OperationalInsights`, Azure sign-in, and Log Analytics Reader (or Data Reader) access to a workspace containing `AuditLogs` and `SigninLogs`. The feature is read-only and does not change user authentication methods.
+
 ### Device Cleanup
 
 ```powershell
 $devices = .\Features\Invoke-EntraDeviceCleanup.ps1 -CsvPath 'C:\Inputs\devices.csv' -PassThru
 .\Features\Invoke-EntraDeviceCleanup.ps1 -Action Delete -Device $devices[0] -ExpectedTenantId $devices[0].TenantId -AcknowledgeCloudDeletion -WhatIf -PassThru
-# Keep Autopilot registration while deleting Intune and Entra records
-.\Features\Invoke-EntraDeviceCleanup.ps1 -Action Delete -Device $devices[0] -ExpectedTenantId $devices[0].TenantId -AcknowledgeCloudDeletion -DeleteAutopilotRegistration:$false -WhatIf -PassThru
-
 # Stale Windows devices straight from Entra, or exact device names
 $stale = .\Features\Invoke-EntraDeviceCleanup.ps1 -Source Entra -InactivityDays 90 -PassThru
 $named = .\Features\Invoke-EntraDeviceCleanup.ps1 -Source Names -DeviceName 'PC-001','PC-002' -PassThru
 .\Features\Invoke-EntraDeviceCleanup.ps1 -Action Disable -Device $stale -ExpectedTenantId $stale[0].TenantId -WhatIf -PassThru
 ```
 
-The first command inspects devices. The second previews deletion for one inspected device, including Autopilot deregistration. The third keeps Autopilot registration. Before a real deletion, verify eligibility, tenant, administrator roles and required deletion scopes. `-SkipGraphConnect` can reuse a suitably consented session. Remove `-WhatIf` only for an intentional deletion; normal confirmation remains supported.
+The first command inspects devices. The second previews deletion for one inspected device. Before a real deletion, verify eligibility, tenant, administrator roles and required deletion scopes. `-SkipGraphConnect` can reuse a suitably consented session. Remove `-WhatIf` only for an intentional deletion; normal confirmation remains supported.
 
-**Delete Autopilot registration** is unchecked by default in the GUI. The CLI parameter `-DeleteAutopilotRegistration` defaults to `$true`, preserving the previous script behavior:
+Deletion confirms linked Intune record removal, requests deletion of linked Autopilot registrations, waits ten seconds once after accepted requests, then deletes and confirms any remaining Entra object. Autopilot deregistration completion is not verified. If an Autopilot deletion request fails, Entra deletion is not attempted.
 
-- **Unchecked / `-DeleteAutopilotRegistration:$false`:** delete and confirm linked Intune records, then delete and confirm the remaining Entra object. Autopilot deregistration requests and the ten-second handoff delay are skipped.
-- **Checked / CLI default:** delete and confirm Intune records, request deregistration of linked Autopilot registrations, wait ten seconds once after accepted requests, then delete and confirm any remaining Entra object. Autopilot deregistration completion is not verified.
-
-Intune cleanup is unchanged in both modes.
-
-**Warning:** [Windows Autopilot depends on its associated Entra object](https://learn.microsoft.com/en-us/autopilot/registration-overview). Deleting that object while keeping registration can cause future enrollment failures. The confirmation and Activity warn when keeping linked registrations; keeping registration is not a guarantee of successful redeployment. Entra deletion errors are reported without falling back to Autopilot deregistration.
-
-Both modes still read Intune and Autopilot inventory and validate linkage. Real deletion requires `Directory.AccessAsUser.All` and `DeviceManagementManagedDevices.ReadWrite.All`; `DeviceManagementServiceConfig.ReadWrite.All` is additionally required only when deregistration is selected. The inventory read scopes remain required in both modes, and preview uses read permissions only.
+Cleanup reads Intune and Autopilot inventory and validates linkage. Real deletion requires `Directory.AccessAsUser.All`, `DeviceManagementManagedDevices.ReadWrite.All` and `DeviceManagementServiceConfig.ReadWrite.All`. Preview uses read permissions only. In the GUI, uncheck **Preview only** and sign in to grant write permissions before deleting.
 
 Device sources (GUI **Device source** / `-Source`):
 
@@ -223,9 +234,11 @@ Device sources (GUI **Device source** / `-Source`):
 - **Entra lookup** (`Entra`): all Windows devices whose latest activity (Entra approximate sign-in or Intune sync, whichever is newer) is older than `-InactivityDays` (default 90), plus devices that have never reported activity. Autopilot registration is not required; the **Autopilot** column shows it.
 - **Device names** (`Names`): exact, case-insensitive display names, one per line. Every Entra device with a matching name is listed; unknown names are reported as not found.
 
+The GUI defaults to **Entra lookup**, with **Inactive for at least (days)** set to 90. The CLI default remains CSV.
+
 **Disable selected** (`-Action Disable`) only sets the Entra device `accountEnabled` to false, then re-reads the device to confirm it. Intune and Autopilot records are untouched, already-disabled devices are skipped, and hybrid or unknown join types are blocked. It honours **Preview only**, asks for tenant confirmation, and needs `Directory.AccessAsUser.All` plus Cloud Device Administrator (or higher); the deletion acknowledgement is not required. Deletion does not require the device to be disabled first. A common flow is to load stale devices, disable them, and delete them after a grace period.
 
-Cleanup retains its verification rules, hybrid-device restrictions, and cloud-deletion acknowledgement. Selecting Autopilot deregistration preserves the former three-stage deletion sequence. It does not wipe devices or delete on-premises AD objects. The GUI retains preview-by-default, selection filtering, acknowledgement, tenant checks, and confirmation safeguards.
+Cleanup retains its verification rules, hybrid-device restrictions, and cloud-deletion acknowledgement. It does not wipe devices or delete on-premises AD objects. The GUI retains preview-by-default, selection filtering, acknowledgement, tenant checks, and confirmation safeguards.
 
 ## Offline Validation
 

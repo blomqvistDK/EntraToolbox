@@ -25,6 +25,7 @@ $sourcePaths = @(
     'Features\Create-AADGroups\Create-EntraSecurityGroupsFromCsv.ps1',
     'Features\Get-PrimaryPCFromEntraUsers\Get-PrimaryPCFromEntraUsers.ps1',
     'Features\Get-DevicesLastUser.ps1',
+    'Features\Get-UserAuthMethodReport.ps1',
     'Features\Get-IntuneBitLockerKeyPresence.ps1',
     'Features\Invoke-EntraDeviceCleanup.ps1',
     'Features\ExtensionAttributes\Set-ExtensionAttribute.ps1'
@@ -50,12 +51,12 @@ try {
     try {
         $portableLauncher = Join-Path $portableRoot 'Invoke-EntraToolbox-GUI.ps1'
         $portableUi = . $portableLauncher -ValidateOnly
-        Assert-EntraTest ($portableUi.PageCount -eq 7 -and $portableUi.MissingScripts -eq 0) 'Copied toolbox resolves all seven features from another directory containing spaces'
+        Assert-EntraTest ($portableUi.PageCount -eq 8 -and $portableUi.MissingScripts -eq 0) 'Copied toolbox resolves all eight features from another directory containing spaces'
         Assert-EntraTest (@($portableUi.Pages | Where-Object { -not $_.Path.StartsWith((Join-Path $portableRoot 'Features'),[StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) 'Copied toolbox uses only its bundled feature paths'
         $portableUi.Window.Close()
         $portableUi = $null
         $customUi = . $portableLauncher -ScriptsRoot $customRoot -ValidateOnly
-        Assert-EntraTest ($customUi.PageCount -eq 7 -and $customUi.MissingScripts -eq 0) 'ScriptsRoot override retains the existing nested feature layout'
+        Assert-EntraTest ($customUi.PageCount -eq 8 -and $customUi.MissingScripts -eq 0) 'ScriptsRoot override retains the existing nested feature layout'
         Assert-EntraTest (@($customUi.Pages | Where-Object { -not $_.Path.StartsWith($customRoot,[StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) 'Custom feature root does not change bundled Shared worker resolution'
         $customUi.Window.Close()
         $customUi = $null
@@ -142,7 +143,7 @@ Assert-EntraTest ($statusLight.Fill.Color -eq $ui.Window.Resources['ErrorBrush']
         $page.Activity.IsExpanded = $false
     }
 }
-Assert-EntraTest ($ui.PageCount -eq 7 -and $ui.MissingScripts -eq 0) 'Seven pages and companion script paths'
+Assert-EntraTest ($ui.PageCount -eq 8 -and $ui.MissingScripts -eq 0) 'Eight pages and companion script paths'
 $launcherHelp = Get-Content -LiteralPath (Join-Path $testRoot 'Invoke-EntraToolbox-GUI.ps1') -Raw
 $launcherHelp = $launcherHelp.Substring(0,$launcherHelp.IndexOf('#>'))
 foreach ($descriptor in $ui.Pages) {
@@ -153,7 +154,7 @@ Assert-EntraTest ($ui.Window.FindName('PageTitle').Text -eq 'Find Primary PCs') 
 $navLayout = @(foreach ($child in $script:Navigation.Children) {
     if ($child -is [Windows.Controls.TextBlock]) { "[$($child.Text)]" } else { foreach ($item in $child.Children) { $item.Content } }
 }) -join '|'
-Assert-EntraTest ($navLayout -eq '[USER-DEVICE AFFINITY]|Find Primary PCs|Device Last User(s)|[GROUPS]|Add Group Members|Create Security Groups|[USERS]|User Extension Attributes|[DEVICES]|Device Cleanup|BitLocker Key Presence') "Menu groups features under section headings: $navLayout"
+Assert-EntraTest ($navLayout -eq '[USER-DEVICE AFFINITY]|Find Primary PCs|Device Last User(s)|[GROUPS]|Add Group Members|Create Security Groups|[USERS]|User Extension Attributes|User Authentication Methods|[DEVICES]|Device Cleanup|BitLocker Key Presence') "Menu groups features under section headings: $navLayout"
 Assert-EntraTest (@($ui.Pages | Where-Object { $_.Navigation.IsChecked }).Id -join ',' -eq 'PrimaryPC') 'Startup checks only the first menu item'
 $themeButton = $ui.Window.FindName('ThemeButton')
 $themeButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
@@ -168,9 +169,111 @@ $lastPage = $ui.Pages | Where-Object { $_.Id -eq 'LastUser' }
 $attributePage = $ui.Pages | Where-Object { $_.Id -eq 'Attributes' }
 $cleanupPage = $ui.Pages | Where-Object { $_.Id -eq 'DeviceCleanup' }
 $bitLockerPage = $ui.Pages | Where-Object { $_.Id -eq 'BitLocker' }
+$authMethodsPage = $ui.Pages | Where-Object { $_.Id -eq 'AuthMethods' }
+Assert-EntraTest ($authMethodsPage -and $authMethodsPage.Controls.LogAnalyticsWorkspaceId.Text -eq '' -and $authMethodsPage.Controls.RegistrationLookbackDays.Text -eq '365' -and $authMethodsPage.Controls.SignInLookbackDays.Text -eq '90') 'Authentication report defaults to Graph-only with the existing Log Analytics lookback windows'
+$workspaceNote = @($authMethodsPage.Fields.LogAnalyticsWorkspaceId.Children | Where-Object { $_ -is [Windows.Controls.TextBlock] })[-1]
+Assert-EntraTest ($workspaceNote.Visibility -eq 'Visible' -and $workspaceNote.Text.Contains('Optional') -and $workspaceNote.Text.Contains('Graph-only') -and $workspaceNote.Text.Contains('registration audit events') -and $workspaceNote.Text.Contains('second factor')) 'Visible workspace note explains the optional field and extra Log Analytics data'
+Assert-EntraTest ($authMethodsPage.Fields.RegistrationLookbackDays.Visibility -eq 'Collapsed' -and $authMethodsPage.Fields.SignInLookbackDays.Visibility -eq 'Collapsed') 'Log Analytics lookback inputs are hidden when the workspace ID is blank'
+$authMethodsPage.Controls.RegistrationLookbackDays.Text = '200'
+$authMethodsPage.Controls.SignInLookbackDays.Text = '60'
+$authMethodsPage.Controls.LogAnalyticsWorkspaceId.Text = '22222222-3333-4444-5555-666666666666'
+Assert-EntraTest ($authMethodsPage.Fields.RegistrationLookbackDays.Visibility -eq 'Visible' -and $authMethodsPage.Fields.SignInLookbackDays.Visibility -eq 'Visible') 'Entering a workspace ID shows both Log Analytics lookback inputs'
+$authMethodsPage.Controls.LogAnalyticsWorkspaceId.Text = ''
+Assert-EntraTest ($authMethodsPage.Fields.RegistrationLookbackDays.Visibility -eq 'Collapsed' -and $authMethodsPage.Fields.SignInLookbackDays.Visibility -eq 'Collapsed' -and $authMethodsPage.Controls.RegistrationLookbackDays.Text -eq '200' -and $authMethodsPage.Controls.SignInLookbackDays.Text -eq '60') 'Clearing the workspace ID hides lookbacks but preserves their values'
+$authMethodsPage.Controls.LogAnalyticsWorkspaceId.Text = '22222222-3333-4444-5555-666666666666'
+Assert-EntraTest ($authMethodsPage.Fields.RegistrationLookbackDays.Visibility -eq 'Visible' -and $authMethodsPage.Fields.SignInLookbackDays.Visibility -eq 'Visible') 'Restoring a workspace ID shows the preserved lookback values'
+$authMethodsPage.Controls.LogAnalyticsWorkspaceId.Text = ''
+$authInvocation = Get-EntraInvocation $authMethodsPage
+$authRequirements = Get-EntraRequirements $authMethodsPage $authInvocation.Parameters
+Assert-EntraTest (-not $authInvocation.Parameters.ContainsKey('LogAnalyticsWorkspaceId') -and 'UserAuthenticationMethod.Read.All' -in $authRequirements.Scopes -and 'AuditLog.Read.All' -in $authRequirements.Scopes -and 'Az.Accounts' -notin $authRequirements.Modules) 'Graph-only report omits the workspace parameter and does not require Az modules'
+$authMethodsPage.Controls.LogAnalyticsWorkspaceId.Text = '22222222-3333-4444-5555-666666666666'
+$authInvocation = Get-EntraInvocation $authMethodsPage
+$authRequirements = Get-EntraRequirements $authMethodsPage $authInvocation.Parameters
+Assert-EntraTest ($authInvocation.Parameters.LogAnalyticsWorkspaceId -eq '22222222-3333-4444-5555-666666666666' -and 'Az.Accounts' -in $authRequirements.Modules -and 'Az.OperationalInsights' -in $authRequirements.Modules) 'A supplied workspace ID enables optional Az module requirements'
+$authMethodsPage.Controls.LogAnalyticsWorkspaceId.Text = 'not-a-guid'
+$workspaceRejected = $false
+try { [void](Get-EntraInvocation $authMethodsPage) } catch { $workspaceRejected = $_.Exception.Message -like 'Log Analytics workspace ID must be a GUID*' }
+Assert-EntraTest $workspaceRejected 'Authentication report rejects malformed workspace IDs'
+$authMethodsPage.Controls.LogAnalyticsWorkspaceId.Text = ''
+foreach ($key in @('RegistrationLookbackDays','SignInLookbackDays')) {
+    $authMethodsPage.Controls[$key].Text = '731'
+    $lookbackRejected = $false
+    try { [void](Get-EntraInvocation $authMethodsPage) } catch { $lookbackRejected = $_.Exception.Message -like '*lookback days must be a whole number*' }
+    Assert-EntraTest $lookbackRejected "Authentication report rejects an out-of-range value for $key"
+    $authMethodsPage.Controls[$key].Text = $authMethodsPage.Defaults[$key].Value
+}
+$authMethodsPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+Assert-EntraTest ($authMethodsPage.Controls.LogAnalyticsWorkspaceId.Text -eq '' -and $authMethodsPage.Controls.RegistrationLookbackDays.Text -eq '365' -and $authMethodsPage.Controls.SignInLookbackDays.Text -eq '90') 'Authentication report reset restores blank workspace and lookback defaults'
+& {
+    $global:AuthReportGraphCalls = [Collections.Generic.List[string]]::new()
+    function Get-MgContext {
+        [pscustomobject]@{ Scopes = @('User.Read.All','AuditLog.Read.All','UserAuthenticationMethod.Read.All') }
+    }
+    function Invoke-MgGraphRequest {
+        [CmdletBinding()]
+        param($Method,$Uri,$OutputType,$Body,$ContentType)
+        $global:AuthReportGraphCalls.Add("$Method $Uri")
+        if ($Uri -like '*beta/reports/authenticationMethods/userRegistrationDetails*') {
+            return @{
+                value = @(@{
+                    id = 'auth-user-1'
+                    isMfaRegistered = $true
+                    isMfaCapable = $true
+                    isPasswordlessCapable = $false
+                    isSsprRegistered = $true
+                    defaultMfaMethod = 'microsoftAuthenticatorPush'
+                    methodsRegistered = @('microsoftAuthenticatorPush')
+                    systemPreferredAuthenticationMethods = @('microsoftAuthenticatorPush')
+                    isSystemPreferredAuthenticationMethodEnabled = $true
+                })
+                '@odata.nextLink' = $null
+            }
+        }
+        if ($Uri -like '*/$batch') {
+            return @{
+                responses = @(@{
+                    id = 'auth-user-1'
+                    status = 200
+                    body = @{ value = @(
+                        @{
+                            '@odata.type' = '#microsoft.graph.microsoftAuthenticatorAuthenticationMethod'
+                            displayName = 'Test phone'
+                            createdDateTime = '2025-12-01T10:15:00'
+                        },
+                        @{ '@odata.type' = '#microsoft.graph.passwordAuthenticationMethod' }
+                    ) }
+                    headers = @{}
+                })
+            }
+        }
+        if ($Uri -like 'https://graph.microsoft.com/v1.0/users?*') {
+            return @{
+                value = @(@{
+                    id = 'auth-user-1'
+                    displayName = 'Authentication Test'
+                    userPrincipalName = 'auth-user@example.test'
+                    userType = 'Member'
+                    accountEnabled = $true
+                    createdDateTime = '2024-01-02T03:04:05'
+                    signInActivity = @{ lastSuccessfulSignInDateTime = '2026-11-01T09:30:00' }
+                })
+                '@odata.nextLink' = $null
+            }
+        }
+        throw "Unexpected Graph request: $Method $Uri"
+    }
+    $reportPath = Join-Path $testRoot 'Features\Get-UserAuthMethodReport.ps1'
+    $authReportRows = @(& $reportPath -SkipGraphConnect -PassThru)
+    Assert-EntraTest ($authReportRows.Count -eq 1 -and $authReportRows[0].'Display Name' -eq 'Authentication Test') 'Authentication report returns one Graph user row without Log Analytics'
+    Assert-EntraTest ($authReportRows[0].'MFA Registered' -and $authReportRows[0].'Authentication Method Details [Registered]'.Contains('Microsoft Authenticator - Test phone [2025-12-01]') -and $authReportRows[0].'Earliest Method Registered' -eq '2025-12-01 10:15') 'Authentication report includes registration summary and dated per-method details'
+    Assert-EntraTest ($authReportRows[0].'First Security Info Registration (Audit Log)' -eq 'N/A' -and $authReportRows[0].'2FA Sign-In (Last 90 Days)' -eq 'N/A' -and $authReportRows[0].'Last Successful Sign-In' -eq '2026-11-01 09:30') 'Graph-only report marks Log Analytics fields N/A and retains Graph sign-in activity'
+    Assert-EntraTest ($global:AuthReportGraphCalls.Count -eq 3) 'Graph-only report does not make Log Analytics or extra Graph requests'
+    Remove-Variable -Name AuthReportGraphCalls -Scope Global
+}
 Assert-EntraTest ($cleanupPage.Table.Columns.Count -eq 8 -and $cleanupPage.Controls.Preview.IsChecked -and -not $cleanupPage.DeleteSelected.IsEnabled -and -not $cleanupPage.DisableSelected.IsEnabled) 'Cleanup columns, preview default and disabled deletion'
-Assert-EntraTest (-not $cleanupPage.Controls.DeleteAutopilotRegistration.IsChecked) 'Cleanup keeps Autopilot registration by default'
-Assert-EntraTest ($cleanupPage.Controls.Source.SelectedItem -eq 'CSV file' -and $cleanupPage.Fields.CsvPath.Visibility -eq 'Visible' -and $cleanupPage.Fields.InactivityDays.Visibility -eq 'Collapsed' -and $cleanupPage.Fields.DeviceNames.Visibility -eq 'Collapsed') 'Cleanup defaults to the CSV source'
+Assert-EntraTest (-not $cleanupPage.Fields.ContainsKey('DateFrom') -and -not $cleanupPage.Fields.ContainsKey('DateTo') -and -not $cleanupPage.Fields.ContainsKey('DateMode')) 'Cleanup omits activity-date filters'
+Assert-EntraTest (-not $cleanupPage.Controls.ContainsKey('DeleteAutopilotRegistration')) 'Cleanup has no Autopilot deletion option'
+Assert-EntraTest ($cleanupPage.Controls.Source.SelectedItem -eq 'Entra lookup' -and $cleanupPage.Fields.InactivityDays.Visibility -eq 'Visible' -and $cleanupPage.Fields.CsvPath.Visibility -eq 'Collapsed' -and $cleanupPage.Fields.DeviceNames.Visibility -eq 'Collapsed') 'Cleanup defaults to Entra lookup with inactivity days visible'
 $cleanupPage.Controls.Source.SelectedItem = 'Entra lookup'
 Assert-EntraTest ($cleanupPage.Fields.CsvPath.Visibility -eq 'Collapsed' -and $cleanupPage.Fields.InactivityDays.Visibility -eq 'Visible' -and $cleanupPage.Controls.InactivityDays.Text -eq '90') 'Entra lookup shows inactivity days defaulting to 90'
 $entraInvocation = Get-EntraInvocation $cleanupPage
@@ -1198,18 +1301,12 @@ try {
     $requirements = Get-EntraRequirements $cleanupPage @{ Action='Inspect' }
     Assert-EntraTest ('Directory.AccessAsUser.All' -notin $requirements.Scopes) 'Inspection requests read permissions only'
     $requirements = Get-EntraRequirements $cleanupPage @{ Action='Delete'; WhatIf=$false }
-    Assert-EntraTest ('Directory.AccessAsUser.All' -in $requirements.Scopes -and 'DeviceManagementManagedDevices.ReadWrite.All' -in $requirements.Scopes -and 'DeviceManagementServiceConfig.Read.All' -in $requirements.Scopes -and 'DeviceManagementServiceConfig.ReadWrite.All' -notin $requirements.Scopes) 'Keep-mode deletion needs directory and Intune write permissions, but only Autopilot read'
-    $requirements = Get-EntraRequirements $cleanupPage @{ Action='Delete'; WhatIf=$false; DeleteAutopilotRegistration=$true }
-    Assert-EntraTest ('DeviceManagementServiceConfig.ReadWrite.All' -in $requirements.Scopes) 'Selected deregistration adds Autopilot write permission'
-    $requirements = Get-EntraRequirements $cleanupPage @{ Action='Delete'; WhatIf=$true; DeleteAutopilotRegistration=$true }
-    Assert-EntraTest ('Directory.AccessAsUser.All' -notin $requirements.Scopes -and 'DeviceManagementServiceConfig.ReadWrite.All' -notin $requirements.Scopes) 'Deregistration preview still needs only read permissions'
+    Assert-EntraTest ('Directory.AccessAsUser.All' -in $requirements.Scopes -and 'DeviceManagementManagedDevices.ReadWrite.All' -in $requirements.Scopes -and 'DeviceManagementServiceConfig.ReadWrite.All' -in $requirements.Scopes) 'Deletion requires directory, Intune and Autopilot write permissions'
+    $requirements = Get-EntraRequirements $cleanupPage @{ Action='Delete'; WhatIf=$true }
+    Assert-EntraTest ('Directory.AccessAsUser.All' -notin $requirements.Scopes -and 'DeviceManagementServiceConfig.ReadWrite.All' -notin $requirements.Scopes) 'Deletion preview needs only read permissions'
     $cleanupPage.Controls.Preview.IsChecked = $false
     $requirements = Get-EntraRequirements $cleanupPage @{}
-    Assert-EntraTest ('Directory.AccessAsUser.All' -in $requirements.Scopes -and 'DeviceManagementServiceConfig.ReadWrite.All' -notin $requirements.Scopes) 'Cleanup sign-in reflects the unchecked deregistration option'
-    $cleanupPage.Controls.DeleteAutopilotRegistration.IsChecked = $true
-    $requirements = Get-EntraRequirements $cleanupPage @{}
-    Assert-EntraTest ('DeviceManagementServiceConfig.ReadWrite.All' -in $requirements.Scopes) 'Cleanup sign-in reflects the checked deregistration option'
-    $cleanupPage.Controls.DeleteAutopilotRegistration.IsChecked = $false
+    Assert-EntraTest ('Directory.AccessAsUser.All' -in $requirements.Scopes -and 'DeviceManagementServiceConfig.ReadWrite.All' -in $requirements.Scopes) 'Cleanup sign-in requests Autopilot write permission when preview is unchecked'
     $cleanupPage.Controls.Preview.IsChecked = $true
     $requirements = Get-EntraRequirements $cleanupPage @{ Action='Disable'; WhatIf=$false }
     Assert-EntraTest ('Directory.AccessAsUser.All' -in $requirements.Scopes -and 'DeviceManagementServiceConfig.ReadWrite.All' -notin $requirements.Scopes) 'Disable requests only the directory write permission'
@@ -1263,10 +1360,7 @@ try {
     $cleanupPage.Table.SelectedItem = $cleanupRows[0]
     $deletion = Get-EntraCleanupDeletionInvocation $cleanupPage
     Assert-EntraTest ($deletion.Preview -and $deletion.Parameters.Device.Count -eq 1 -and $cleanupPage.DeleteSelected.IsEnabled) 'Cleanup selected preview captures only eligible same-tenant IDs'
-    $cleanupPage.Controls.DeleteAutopilotRegistration.IsChecked = $true
-    $deregistration = Get-EntraCleanupDeletionInvocation $cleanupPage
-    Assert-EntraTest (-not $deletion.Parameters.DeleteAutopilotRegistration -and $deregistration.Parameters.DeleteAutopilotRegistration -and $deregistration.Summary -like '*Deregister linked Autopilot registrations.*' -and $deregistration.Summary -notlike '*enrollment failures*') 'Deletion captures the chosen mode without changing an already prepared invocation'
-    $cleanupPage.Controls.DeleteAutopilotRegistration.IsChecked = $false
+    Assert-EntraTest (-not $deletion.Parameters.ContainsKey('DeleteAutopilotRegistration') -and $deletion.Summary -like '*Autopilot registrations will also be deleted*') 'Deletion always includes linked Autopilot registrations'
     $disableInvocation = Get-EntraCleanupDisableInvocation $cleanupPage
     Assert-EntraTest ($cleanupPage.DisableSelected.IsEnabled -and $disableInvocation.Preview -and $disableInvocation.Parameters.Action -eq 'Disable' -and $disableInvocation.Parameters.Device.Count -eq 1 -and -not $disableInvocation.Parameters.ContainsKey('AcknowledgeCloudDeletion')) 'Disable selected previews enabled eligible devices without the deletion acknowledgement'
     $cleanupPage.Controls.Preview.IsChecked = $false
@@ -1279,8 +1373,8 @@ try {
     Assert-EntraTest (-not $cleanupPage.DisableSelected.IsEnabled -and $cleanupPage.DeleteSelected.IsEnabled) 'Disable selected ignores devices that are already disabled'
     $cleanupPage.Results.Clear(); [void]$cleanupPage.Results.Add($cleanupRows[0]); Update-EntraResults $cleanupPage
     $cleanupPage.Table.SelectedItem = $cleanupRows[0]
-    $keepConfirmation = Get-EntraConfirmationMessage -Page $cleanupPage -Invocation $deletion
-    Assert-EntraTest ($keepConfirmation -like 'Delete 1 selected device?*Keep Autopilot registrations.*enrollment failures*' -and $keepConfirmation -notlike '*TEST-CLEANUP*') 'Cleanup confirmation includes the keep-mode warning and count without device names'
+    $confirmation = Get-EntraConfirmationMessage -Page $cleanupPage -Invocation $deletion
+    Assert-EntraTest ($confirmation -like 'Delete 1 selected device?*Autopilot registrations will also be deleted*' -and $confirmation -notlike '*TEST-CLEANUP*') 'Cleanup confirmation includes Autopilot deletion and count without device names'
     $cleanupPage.Results.Clear()
     foreach ($number in 1..200) {
         $copy = $cleanupRows[0].PSObject.Copy()
@@ -1291,7 +1385,7 @@ try {
     $cleanupPage.SelectAll.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
     $bulkDeletion = Get-EntraCleanupDeletionInvocation $cleanupPage
     $bulkConfirmation = Get-EntraConfirmationMessage -Page $cleanupPage -Invocation $bulkDeletion
-    Assert-EntraTest ($bulkConfirmation -like 'Delete 200 selected devices?*Keep Autopilot registrations.*' -and $bulkConfirmation -notlike '*Confirmation device*') 'Bulk cleanup confirmation stays concise and mode-specific for 200 devices'
+    Assert-EntraTest ($bulkConfirmation -like 'Delete 200 selected devices?*Autopilot registrations will also be deleted*' -and $bulkConfirmation -notlike '*Confirmation device*') 'Bulk cleanup confirmation stays concise and includes Autopilot deletion'
     Assert-EntraTest ($bulkDeletion.Parameters.Device.Count -eq 200 -and @($bulkDeletion.Parameters.Device.ObjectId | Select-Object -Unique).Count -eq 200 -and $bulkDeletion.Parameters.ExpectedTenantId -eq $script:ConnectedTenant) 'Concise confirmation preserves every selected identity and tenant binding'
     $otherInvocation = @{ Summary='Update selected users.'; Parameters=@{} }
     Assert-EntraTest ((Get-EntraConfirmationMessage -Page $attributePage -Invocation $otherInvocation) -eq "Update selected users.`n`nTenant: $script:ConnectedTenant`nChanges take effect immediately. Continue?") 'Other pages retain their existing confirmation footer'
@@ -1336,8 +1430,8 @@ try {
     Assert-EntraTest (-not $cleanupPage.SelectAll.IsEnabled -and -not $cleanupPage.ClearSelection.IsEnabled) 'Empty filtered list disables both selection actions'
     Assert-EntraTest ($cleanupState.Writes.Count -eq 0 -and $cleanupPage.Controls.NameFilter.Text -eq 'absent') 'Selection actions do not call Graph writes or change filters'
     $cleanupPage.Results.Clear(); [void]$cleanupPage.Results.Add($cleanupRows[0]); $cleanupPage.Controls.NameFilter.Text = ''; Update-EntraResults $cleanupPage
-    $filterRows = @(Select-EntraCleanupRows -Rows $cleanupRows -Name 'CLEANUP' -Managed 'Yes' -JoinType 'Microsoft Entra joined' -From '2026-10-21' -To '2026-10-21')
-    Assert-EntraTest ($filterRows.Count -eq 1) 'Cleanup column filters combine and use inclusive UTC date boundaries'
+    $filterRows = @(Select-EntraCleanupRows -Rows $cleanupRows -Name 'CLEANUP' -Managed 'Yes' -JoinType 'Microsoft Entra joined')
+    Assert-EntraTest ($filterRows.Count -eq 1) 'Cleanup name, managed and join-type filters combine'
     $cleanupPage.Table.SelectedItem = $cleanupRows[0]
     $cleanupPage.Controls.Preview.IsChecked = $false
     $ackRejected = $false
@@ -1345,32 +1439,21 @@ try {
     Assert-EntraTest $ackRejected 'Cleanup real deletion requires warning acknowledgement'
     $cleanupPage.Controls.Preview.IsChecked = $true
     $deleteArguments = @{ Action='Delete'; Device=$cleanupRows; ExpectedTenantId=$cleanupRows[0].TenantId; AcknowledgeCloudDeletion=$true; SkipGraphConnect=$true; PassThru=$true; Confirm=$false }
-    $keepArguments = $deleteArguments.Clone(); $keepArguments.DeleteAutopilotRegistration = $false
     $previewRows = @(& $cleanupPage.Path @deleteArguments -WhatIf)
-    $keepPreview = @(& $cleanupPage.Path @keepArguments -WhatIf 3>$null)
-    Assert-EntraTest ($cleanupState.Writes.Count -eq 0 -and $cleanupState.Delays.Count -eq 0 -and $previewRows[0].Status -like 'Preview*deregister*' -and $keepPreview[0].Status -like 'Preview*keep registration*') 'CLI deregisters Autopilot by default; explicit false previews keep mode, without writes or delay'
+    Assert-EntraTest ($cleanupState.Writes.Count -eq 0 -and $cleanupState.Delays.Count -eq 0 -and $previewRows[0].Status -like 'Preview*deregister*') 'Deletion preview includes Autopilot deregistration without writes or delay'
+    $oldOptionRejected = $false
+    try { & $cleanupPage.Path @deleteArguments -DeleteAutopilotRegistration:$false -WhatIf | Out-Null } catch { $oldOptionRejected = $true }
+    Assert-EntraTest ($oldOptionRejected -and $cleanupState.Writes.Count -eq 0) 'Removed keep-registration option is rejected before deletion'
     $cleanupState.WithoutAutopilotWrite = $true; $cleanupState.Events.Clear()
     try {
-        $keepWarnings = @()
-        $keptRows = @(& $cleanupPage.Path @keepArguments -WarningVariable keepWarnings 3>$null)
-        $keepEvents = @($cleanupState.Events | Where-Object { $_ -like 'DELETE:*' -or $_ -like 'Delay:*' })
-        Assert-EntraTest (($keepEvents -join ',') -eq 'DELETE:managed-cleanup,DELETE:cccccccc-1111-1111-1111-111111111111' -and $cleanupState.Delays.Count -eq 0 -and $keptRows[0].Status -eq 'Entra removed; Autopilot registration kept' -and -not $keptRows[0].AutopilotRemovalRequested -and $keptRows[0].Autopilot -eq 'Yes' -and -not $keptRows[0].CanDelete) 'CLI keep mode deletes Intune then Entra without deregistration, delay or Autopilot write permission'
-        Assert-EntraTest (($keepWarnings -join ' ') -like '*enrollment failures*' -and (Get-EntraOutcomeCategory $keptRows[0]) -eq 'Success') 'Keep mode warns about enrollment risk and reports confirmed Entra removal as success'
-        $cleanupState.Writes.Clear(); $cleanupState.Removed.Clear()
         $permissionRejected = $false
         try { & $cleanupPage.Path @deleteArguments | Out-Null } catch { $permissionRejected = $_.Exception.Message -like '*lacks the required scopes*' }
-        Assert-EntraTest ($permissionRejected -and $cleanupState.Writes.Count -eq 0) 'Default CLI deregistration requires Autopilot write permission before any deletion'
+        Assert-EntraTest ($permissionRejected -and $cleanupState.Writes.Count -eq 0) 'Deletion requires Autopilot write permission before any deletion'
     } finally { $cleanupState.WithoutAutopilotWrite = $false }
-    $cleanupState.FailStage = $cleanupState.Entra.id; $cleanupState.Events.Clear()
-    $keepFailedRows = @(& $cleanupPage.Path @keepArguments 3>$null)
-    Assert-EntraTest ($keepFailedRows[0].Status -like 'Failed:*' -and $cleanupState.Writes.Count -eq 1 -and @($cleanupState.Events | Where-Object { $_ -like 'DELETE:autopilot-*' }).Count -eq 0 -and $cleanupState.Delays.Count -eq 0) 'Keep-mode Entra rejection is a failure, with no fallback Autopilot deregistration'
-    $cleanupState.FailStage = ''; $cleanupState.Writes.Clear(); $cleanupState.Removed.Clear(); $cleanupState.Sticky = $true
-    $keepPendingRows = @(& $cleanupPage.Path @keepArguments -RemovalTimeoutSeconds 1 3>$null)
-    Assert-EntraTest ($keepPendingRows[0].Status -like 'Pending confirmation:*Intune*' -and -not $keepPendingRows[0].CanDelete -and $cleanupState.Writes.Count -eq 1) 'Keep mode still blocks Entra deletion when Intune removal is unconfirmed'
-    $cleanupState.Sticky = $false; $cleanupState.Writes.Clear(); $cleanupState.Removed.Clear(); $cleanupState.ChangeTenantAfterIntune = $true
+    $cleanupState.Writes.Clear(); $cleanupState.Removed.Clear(); $cleanupState.ChangeTenantAfterIntune = $true
     try {
-        $keepChangedRows = @(& $cleanupPage.Path @keepArguments 3>$null)
-        Assert-EntraTest ($keepChangedRows[0].Status -like 'Failed:*tenant changed*' -and $cleanupState.Writes.Count -eq 1) 'Keep mode rechecks the tenant before deleting Entra'
+        $changedRows = @(& $cleanupPage.Path @deleteArguments 3>$null)
+        Assert-EntraTest ($changedRows[0].Status -like 'Failed:*tenant changed*' -and $cleanupState.Writes.Count -eq 1) 'Cleanup rechecks the tenant before deleting Autopilot'
     } finally { $cleanupState.ChangeTenantAfterIntune = $false; $cleanupState.TenantChanged = $false }
     $cleanupState.Writes.Clear(); $cleanupState.Removed.Clear(); $cleanupState.Events.Clear()
     $cleanupState.AutopilotFailures = 4; $beforeRequests = $cleanupState.AutopilotRequests
@@ -1476,7 +1559,7 @@ function Start-Sleep {
     [pscustomobject]@{ DeviceName='TEST-CLEANUP' } | Export-Csv -LiteralPath $cleanupCsv -Delimiter ';' -Encoding UTF8 -NoTypeInformation
     $unmanagedRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
     Assert-EntraTest ($unmanagedRows[0].'Intune managed' -eq 'No' -and $null -eq $unmanagedRows[0].'Activity date' -and $unmanagedRows[0].CanDelete) 'Simple semicolon name CSV and empty inventories retain unknown date and unmanaged No'
-    Assert-EntraTest (@(Select-EntraCleanupRows -Rows $unmanagedRows -DateMode 'Unknown dates').Count -eq 1 -and @(Select-EntraCleanupRows -Rows $unmanagedRows -DateMode 'Known dates').Count -eq 0) 'Unknown date filtering is explicit'
+    Assert-EntraTest (@(Select-EntraCleanupRows -Rows $unmanagedRows).Count -eq 1) 'Cleanup includes devices with no activity date'
     $cleanupState.DuplicateName = $true
     $duplicateRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
     Assert-EntraTest ($duplicateRows.Count -eq 2 -and @($duplicateRows.ObjectId | Select-Object -Unique).Count -eq 2) 'Duplicate device names retain separate Entra object IDs'

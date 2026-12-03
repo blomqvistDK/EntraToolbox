@@ -23,6 +23,7 @@
             Features\Create-AADGroups\Create-EntraSecurityGroupsFromCsv.ps1
             Features\Get-PrimaryPCFromEntraUsers\Get-PrimaryPCFromEntraUsers.ps1
             Features\Get-DevicesLastUser.ps1
+            Features\Get-UserAuthMethodReport.ps1
             Features\Get-IntuneBitLockerKeyPresence.ps1
             Features\Invoke-EntraDeviceCleanup.ps1
             Features\ExtensionAttributes\Set-ExtensionAttribute.ps1
@@ -38,6 +39,8 @@
     Version 1.0. Requires Microsoft.Graph.Authentication. Task-specific dependencies:
     Microsoft.Graph.Groups, Microsoft.Graph.Users,
     Microsoft.Graph.Identity.DirectoryManagement, Microsoft.Graph.Reports.
+    User Authentication Methods optionally requires Az.Accounts and
+    Az.OperationalInsights when a Log Analytics workspace ID is supplied.
     Install missing modules with Install-Module <module> -Scope CurrentUser.
 #>
 [CmdletBinding()]
@@ -506,6 +509,12 @@ function Update-EntraForm {
             $controls.SignInDays.IsEnabled = $signInOnly -or [bool]$controls.SignInFallback.IsChecked
             Update-EntraRunAvailability $Page
         }
+        'AuthMethods' {
+            $showLogAnalyticsFields = -not [string]::IsNullOrWhiteSpace($controls.LogAnalyticsWorkspaceId.Text)
+            foreach ($key in @('RegistrationLookbackDays','SignInLookbackDays')) {
+                $Page.Fields[$key].Visibility = if ($showLogAnalyticsFields) { 'Visible' } else { 'Collapsed' }
+            }
+        }
         'LastUser' {
             $Page.Fields.DeviceName.Visibility = if ($controls.Source.SelectedItem -eq 'Device names') { 'Visible' } else { 'Collapsed' }
             $Page.Fields.CsvPath.Visibility = if ($controls.Source.SelectedItem -eq 'CSV file') { 'Visible' } else { 'Collapsed' }
@@ -646,6 +655,22 @@ function Get-EntraInvocation {
                 ForEach-Object { [int]([string]$_.Content -replace '^extensionAttribute', '') })
             if ($selectedAttributes.Count) { $parameters.ExtensionAttributeNumbers = [int[]]$selectedAttributes }
         }
+        'AuthMethods' {
+            foreach ($key in @('RegistrationLookbackDays','SignInLookbackDays')) {
+                $days = 0
+                if (-not [int]::TryParse($controls[$key].Text.Trim(), [ref]$days) -or $days -lt 1 -or $days -gt 730) {
+                    $label = if ($key -eq 'RegistrationLookbackDays') { 'Registration' } else { 'Sign-in' }
+                    throw "$label lookback days must be a whole number from 1 to 730."
+                }
+                $parameters[$key] = $days
+            }
+            $workspaceId = $controls.LogAnalyticsWorkspaceId.Text.Trim()
+            if ($workspaceId) {
+                $parsedWorkspaceId = [guid]::Empty
+                if (-not [guid]::TryParse($workspaceId,[ref]$parsedWorkspaceId)) { throw 'Log Analytics workspace ID must be a GUID, or blank to skip Log Analytics.' }
+                $parameters.LogAnalyticsWorkspaceId = $parsedWorkspaceId.ToString()
+            }
+        }
         'BitLocker' {
             switch ([string]$controls.Source.SelectedItem) {
                 'All devices' { $parameters.AllDevices = $true; $summary = 'Check BitLocker recovery-key presence for all Intune-managed Windows devices.' }
@@ -704,10 +729,7 @@ function Get-EntraRequirements {
     $scopes = @($Page.Scopes)
     if ($Page.Id -eq 'DeviceCleanup' -and (($Parameters['Action'] -eq 'Delete' -and -not $Parameters['WhatIf']) -or
         ($Parameters.Count -eq 0 -and -not $Page.Controls.Preview.IsChecked))) {
-        $scopes += @('Directory.AccessAsUser.All','DeviceManagementManagedDevices.ReadWrite.All')
-        if ($Parameters['DeleteAutopilotRegistration'] -or ($Parameters.Count -eq 0 -and $Page.Controls.DeleteAutopilotRegistration.IsChecked)) {
-            $scopes += 'DeviceManagementServiceConfig.ReadWrite.All'
-        }
+        $scopes += @('Directory.AccessAsUser.All','DeviceManagementManagedDevices.ReadWrite.All','DeviceManagementServiceConfig.ReadWrite.All')
     }
     if ($Page.Id -eq 'DeviceCleanup' -and $Parameters['Action'] -eq 'Disable' -and -not $Parameters['WhatIf']) { $scopes += 'Directory.AccessAsUser.All' }
     if ($Page.Id -eq 'Members') {
@@ -721,6 +743,9 @@ function Get-EntraRequirements {
     if ($Page.Id -eq 'PrimaryPC' -and ($Parameters['OnlyIntuneDevices'] -or ($Parameters.Count -eq 0 -and $Page.Controls.OnlyIntuneDevices.IsChecked))) { $scopes += 'DeviceManagementManagedDevices.Read.All' }
     if ($Page.Id -eq 'LastUser' -and $Parameters.GroupNameOrId) { $scopes += @('Device.Read.All','Group.Read.All','GroupMember.Read.All') }
     if ($Page.Id -eq 'BitLocker' -and $Parameters.GroupNameOrId) { $scopes += @('Group.Read.All','GroupMember.Read.All') }
+    if ($Page.Id -eq 'AuthMethods' -and -not [string]::IsNullOrWhiteSpace([string]$Parameters['LogAnalyticsWorkspaceId'])) {
+        $modules += @('Az.Accounts','Az.OperationalInsights')
+    }
     return @{ Modules=@($modules | Select-Object -Unique); Scopes=$scopes }
 }
 
@@ -731,7 +756,7 @@ function Update-EntraResults {
         try {
             $visible = @(Select-EntraCleanupRows -Rows @($Page.Results.ToArray()) -Name $Page.Controls.NameFilter.Text `
                 -JoinType ([string]$Page.Controls.JoinFilter.SelectedItem) -Managed ([string]$Page.Controls.ManagedFilter.SelectedItem) `
-                -From $Page.Controls.DateFrom.Text -To $Page.Controls.DateTo.Text -DateMode ([string]$Page.Controls.DateMode.SelectedItem) -Search $term)
+                -Search $term)
         } catch { $Page.Status.Text = $_.Exception.Message; $Page.Table.ItemsSource = @(); Update-EntraCleanupSelection $Page; return }
         $Page.Table.ItemsSource = $visible
         $Page.Count.Text = "$($visible.Count) shown / $($Page.Results.Count) results"
@@ -749,22 +774,11 @@ function Update-EntraResults {
 
 function Select-EntraCleanupRows {
     param([array]$Rows, [string]$Name, [string]$JoinType = 'All', [string]$Managed = 'All',
-        [string]$From, [string]$To, [string]$DateMode = 'All dates', [string]$Search)
-    $startDate = $null; $endDate = $null
-    foreach ($value in @($From,$To)) {
-        if ($value -and $value -notmatch '^\d{4}-\d{2}-\d{2}$') { throw 'Activity dates must use yyyy-MM-dd (UTC).' }
-    }
-    if ($From) { $startDate = [DateTime]::ParseExact($From,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture) }
-    if ($To) { $endDate = [DateTime]::ParseExact($To,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture).AddDays(1) }
-    if ($startDate -and $endDate -and $startDate -ge $endDate) { throw 'Activity from date must not be after the to date.' }
+        [string]$Search)
     foreach ($row in $Rows) {
         if ($Name -and $row.'Device Name'.IndexOf($Name.Trim(),[StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
         if ($JoinType -and $JoinType -ne 'All' -and $row.'Join Type' -ne $JoinType) { continue }
         if ($Managed -and $Managed -ne 'All' -and $row.'Intune managed' -ne $Managed) { continue }
-        $date = $row.'Activity date'
-        if ($DateMode -eq 'Unknown dates' -and $null -ne $date) { continue }
-        if ($DateMode -eq 'Known dates' -and $null -eq $date) { continue }
-        if (($startDate -or $endDate) -and ($null -eq $date -or ($startDate -and $date -lt $startDate) -or ($endDate -and $date -ge $endDate))) { continue }
         if ($Search -and ($row.'Device Name',$row.'Join Type',$row.Enabled,$row.'Intune managed',$row.'Device ID',$row.Status -join ' ').IndexOf($Search,[StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
         $row
     }
@@ -817,15 +831,10 @@ function Get-EntraCleanupDeletionInvocation {
     if (-not $selected.Count -or -not $script:ConnectedTenant) { throw 'Select eligible devices in the currently connected tenant.' }
     $preview = [bool]$Page.Controls.Preview.IsChecked
     if (-not $preview -and -not $Page.Controls.Acknowledge.IsChecked) { throw 'Acknowledge remaining cloud Entra deletion before deleting.' }
-    $deleteAutopilot = [bool]$Page.Controls.DeleteAutopilotRegistration.IsChecked
     $deviceLabel = if ($selected.Count -eq 1) { 'device' } else { 'devices' }
-    $autopilotAction = if ($deleteAutopilot) { 'Deregister linked Autopilot registrations.' } else { 'Keep Autopilot registrations.' }
-    $summary = "Delete $($selected.Count) selected ${deviceLabel}?`n`n$autopilotAction"
-    if (-not $deleteAutopilot -and @($selected | Where-Object { $_.AutopilotIds.Count }).Count) {
-        $summary += "`nWarning: keeping Autopilot registration while deleting its Entra object can cause future Windows Autopilot enrollment failures."
-    }
+    $summary = "Delete $($selected.Count) selected ${deviceLabel}?`n`nLinked Intune records and Autopilot registrations will also be deleted."
     return @{
-        Parameters = @{ Action='Delete'; Device=$selected; ExpectedTenantId=$script:ConnectedTenant; AcknowledgeCloudDeletion=$true; DeleteAutopilotRegistration=$deleteAutopilot; SkipGraphConnect=$true; PassThru=$true; WhatIf=$preview; Confirm=$false }
+        Parameters = @{ Action='Delete'; Device=$selected; ExpectedTenantId=$script:ConnectedTenant; AcknowledgeCloudDeletion=$true; SkipGraphConnect=$true; PassThru=$true; WhatIf=$preview; Confirm=$false }
         Preview = $preview
         Summary = $summary
     }
@@ -1265,20 +1274,29 @@ Add-EntraField $attributes 'Action' 'Attribute action' 'Choice' @('Set','Clear')
 Add-EntraField $attributes 'Value' 'Attribute value'
 Add-EntraField $attributes 'WhatIf' 'WhatIf preview (no attribute changes)' 'Check'
 
+$authMethods = Add-EntraPage -Id 'AuthMethods' -Section 'Users' -Title 'User Authentication Methods' -Description 'MFA registration, registered authentication methods, and optional Log Analytics history' -RelativePath 'Get-UserAuthMethodReport.ps1' -Scopes @('User.Read.All','AuditLog.Read.All','UserAuthenticationMethod.Read.All')
+Add-EntraField $authMethods 'LogAnalyticsWorkspaceId' 'Log Analytics workspace ID' -Tip 'Optional GUID. Leave blank to skip Log Analytics; supplying an ID also requires Az.Accounts, Az.OperationalInsights, Azure sign-in, and Log Analytics Reader access.'
+$authMethods.Fields.LogAnalyticsWorkspaceId.Width = 560
+$workspaceNote = [Windows.Controls.TextBlock]::new()
+$workspaceNote.Text = 'Optional. Leave blank for a Graph-only report. Enter a workspace ID to include security-info registration audit events and recent sign-ins where a second factor succeeded from Log Analytics.'
+$workspaceNote.TextWrapping = 'Wrap'
+$workspaceNote.FontSize = 10
+$workspaceNote.Margin = [Windows.Thickness]::new(0,4,0,0)
+$workspaceNote.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'SubTextBrush')
+[void]$authMethods.Fields.LogAnalyticsWorkspaceId.Children.Add($workspaceNote)
+Add-EntraField $authMethods 'RegistrationLookbackDays' 'Registration lookback days' -Default '365' -Tip 'AuditLogs history to include (1-730 days). Used only when a workspace ID is supplied.'
+Add-EntraField $authMethods 'SignInLookbackDays' '2FA sign-in lookback days' -Default '90' -Tip 'SigninLogs history to include (1-730 days). Used only when a workspace ID is supplied.'
+
 $cleanup = Add-EntraPage -Id 'DeviceCleanup' -Section 'Devices' -Title 'Device Cleanup' -Description 'Device inventory and selected cloud-device cleanup' -RelativePath 'Invoke-EntraDeviceCleanup.ps1' -Scopes @('Device.Read.All','DeviceManagementManagedDevices.Read.All','DeviceManagementServiceConfig.Read.All')
 $cleanup.Run.Content = 'Load devices'
-Add-EntraField $cleanup 'Source' 'Device source' 'Choice' @('CSV file','Entra lookup','Device names') -Tip 'CSV file: devices listed in a CSV. Entra lookup: inactive Windows devices. Device names: exact names typed below.'
+Add-EntraField $cleanup 'Source' 'Device source' 'Choice' @('Entra lookup','CSV file','Device names') -Tip 'Entra lookup: inactive Windows devices. CSV file: devices listed in a CSV. Device names: exact names typed below.'
 Add-EntraField $cleanup 'CsvPath' 'Device CSV' 'File' -Tip 'Entra group/device export or CSV with DeviceName/displayName, deviceId and/or id/ObjectId.'
 Add-EntraField $cleanup 'InactivityDays' 'Inactive for at least (days)' -Default '90' -Tip 'Lists Windows devices whose latest Entra sign-in or Intune sync is older than this, plus devices with no activity date.'
 Add-EntraField $cleanup 'DeviceNames' 'Device names' 'Lines' -Tip 'One exact device name per line. Every Entra device with a matching name is listed.'
 Add-EntraField $cleanup 'NameFilter' 'Device name contains'
 Add-EntraField $cleanup 'JoinFilter' 'Join type' 'Choice' @('All','Microsoft Entra joined','Microsoft Entra registered','Microsoft Entra hybrid joined','Unknown')
 Add-EntraField $cleanup 'ManagedFilter' 'Intune managed' 'Choice' @('All','Yes','No')
-Add-EntraField $cleanup 'DateFrom' 'Activity from (UTC)' -Tip 'Inclusive date, yyyy-MM-dd.'
-Add-EntraField $cleanup 'DateTo' 'Activity to (UTC)' -Tip 'Inclusive date, yyyy-MM-dd.'
-Add-EntraField $cleanup 'DateMode' 'Activity dates' 'Choice' @('All dates','Known dates','Unknown dates')
 Add-EntraField $cleanup 'Preview' 'Preview only (no changes)' 'Check'
-Add-EntraField $cleanup 'DeleteAutopilotRegistration' 'Delete Autopilot registration' 'Check' -Tip 'Unchecked keeps Autopilot registration, but still deletes linked Intune records and the Entra object. Deleting its Entra object can cause future Windows Autopilot enrollment failures.'
 Add-EntraField $cleanup 'Acknowledge' 'I acknowledge explicit deletion of remaining cloud Entra objects' 'Check'
 $cleanup.Controls.Preview.IsChecked = $true
 $cleanup.Table.AutoGenerateColumns = $false
@@ -1345,7 +1363,7 @@ $cleanup.DisableSelected.Add_Click({
 })
 $cleanup.Table.Tag = $cleanup
 $cleanup.Table.Add_SelectionChanged({ param($sender,$eventArgs) Update-EntraCleanupSelection $sender.Tag })
-foreach ($key in @('NameFilter','JoinFilter','ManagedFilter','DateFrom','DateTo','DateMode')) {
+foreach ($key in @('NameFilter','JoinFilter','ManagedFilter')) {
     $control = $cleanup.Controls[$key]; $control.Tag = $cleanup
     if ($control -is [Windows.Controls.ComboBox]) {
         $control.Add_SelectionChanged({ param($sender,$eventArgs) Update-EntraResults $sender.Tag })
@@ -1358,6 +1376,12 @@ foreach ($page in $script:Pages) {
             $page.Controls[$key].Tag = $page
             $page.Controls[$key].Add_TextChanged({ param($sender,$eventArgs) Update-EntraRunAvailability $sender.Tag })
         }
+    } elseif ($page.Id -eq 'AuthMethods') {
+        $page.Controls.LogAnalyticsWorkspaceId.Tag = $page
+        $page.Controls.LogAnalyticsWorkspaceId.Add_TextChanged({
+            param($sender,$eventArgs)
+            Update-EntraForm $sender.Tag
+        })
     } elseif ($page.Id -eq 'BitLocker') {
         foreach ($key in @('DeviceName','CsvPath','GroupNameOrId')) {
             $page.Controls[$key].Tag = $page
