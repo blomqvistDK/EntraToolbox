@@ -11,7 +11,11 @@
     DeviceId is the Entra registration ID; Id/ObjectId is the directory object ID.
     CSV accepts displayName/DeviceName, id/ObjectId and deviceId, with comma or
     semicolon delimiters. Group exports are restricted to objectType=device rows.
-    Activity is the latest Entra approximate sign-in or linked Intune sync (UTC).
+    By default inspection uses Entra sign-in activity and unverified MDM/Autopilot
+    indicators. -FullVerification also reads linked Intune and Autopilot records;
+    activity is then the latest Entra sign-in or linked Intune sync (UTC).
+    Disable and delete always recheck the linked records, but do not enforce the
+    inactivity threshold; review the refreshed activity before taking action.
     Disable sets the Entra device accountEnabled to false and touches nothing else.
     Deletion removes Intune, requests deletion of linked Autopilot registrations,
     then removes any remaining Entra object.
@@ -23,6 +27,8 @@
     per device before rechecking Entra. Autopilot completion is not verified.
 .PARAMETER InactivityDays
     Entra source only: minimum days without activity; defaults to 90.
+.PARAMETER FullVerification
+    Inspect linked Intune and Autopilot inventories instead of Entra indicators.
 .PARAMETER RemovalTimeoutSeconds
     Maximum confirmation wait per Intune or Entra record; defaults to 60 seconds.
 .PARAMETER AutopilotRemovalTimeoutSeconds
@@ -46,6 +52,7 @@ param(
     [string]$CsvPath,
     [string[]]$DeviceName,
     [ValidateRange(1,3650)][int]$InactivityDays = 90,
+    [switch]$FullVerification,
     [object[]]$Device,
     [string]$ExpectedTenantId,
     [switch]$AcknowledgeCloudDeletion,
@@ -165,23 +172,42 @@ function Resolve-CleanupTarget {
     }
 }
 
+function Add-CleanupIndexEntry {
+    param([hashtable]$Index, [string]$Key, [int]$Position)
+    if (-not $Index.ContainsKey($Key)) { $Index[$Key] = [Collections.Generic.List[int]]::new() }
+    $Index[$Key].Add($Position)
+}
+
 function New-CleanupDeviceRow {
-    param($Entra, [array]$Managed, [array]$Autopilot, [string]$Tenant)
+    param($Entra, [array]$Managed, [array]$Autopilot, [hashtable]$ManagedIndex,
+        [hashtable]$AutopilotDeviceIndex, [hashtable]$AutopilotManagedIndex, [string]$Tenant, [bool]$Verified)
     $deviceId = [string](Get-CleanupProperty $Entra 'deviceId')
     if (-not $deviceId -or $deviceId -eq [guid]::Empty.ToString()) { throw 'Entra device has no usable registration device ID.' }
-    $managedMatches = @($Managed | Where-Object { (Get-CleanupProperty $_ 'azureADDeviceId') -ieq $deviceId })
+    $managedMatches = @()
+    $autopilotMatches = @()
+    if ($Verified -and $ManagedIndex.ContainsKey($deviceId)) {
+        $managedMatches = @($ManagedIndex[$deviceId] | ForEach-Object { $Managed[$_] })
+    }
     $managedIds = @($managedMatches | ForEach-Object { [string](Get-CleanupProperty $_ 'id') })
-    $autopilotMatches = @($Autopilot | Where-Object {
-        (Get-CleanupProperty $_ 'azureActiveDirectoryDeviceId') -ieq $deviceId -or
-        ([string](Get-CleanupProperty $_ 'managedDeviceId') -in $managedIds)
-    })
+    if ($Verified) {
+        $positions = [Collections.Generic.HashSet[int]]::new()
+        if ($AutopilotDeviceIndex.ContainsKey($deviceId)) {
+            foreach ($position in $AutopilotDeviceIndex[$deviceId]) { [void]$positions.Add($position) }
+        }
+        foreach ($managedId in $managedIds) {
+            if ($AutopilotManagedIndex.ContainsKey($managedId)) {
+                foreach ($position in $AutopilotManagedIndex[$managedId]) { [void]$positions.Add($position) }
+            }
+        }
+        $autopilotMatches = @($positions | Sort-Object | ForEach-Object { $Autopilot[$_] })
+    }
     $correlationError = ''
     foreach ($registration in $autopilotMatches) {
         $linkedId = [string](Get-CleanupProperty $registration 'azureActiveDirectoryDeviceId')
         if ($linkedId -and $linkedId -ne [guid]::Empty.ToString() -and $linkedId -ine $deviceId) { $correlationError = 'Conflicting Autopilot device linkage.' }
     }
     $markers = @((Get-CleanupProperty $Entra 'physicalIds') | Where-Object { $_ -match '^\[ZTDId\]:' })
-    if ($markers.Count -and -not $autopilotMatches.Count) { $correlationError = 'Autopilot marker has no verified registration. Cleanup blocked.' }
+    if ($Verified -and $markers.Count -and -not $autopilotMatches.Count) { $correlationError = 'Autopilot marker has no verified registration. Cleanup blocked.' }
     $dates = @()
     foreach ($date in @((Get-CleanupProperty $Entra 'approximateLastSignInDateTime')) + @($managedMatches | ForEach-Object { Get-CleanupProperty $_ 'lastSyncDateTime' })) {
         if (-not $date) { continue }
@@ -193,20 +219,22 @@ function New-CleanupDeviceRow {
     $joinType = switch ($trustType) { 'AzureAd' { 'Microsoft Entra joined' } 'Workplace' { 'Microsoft Entra registered' } 'ServerAd' { 'Microsoft Entra hybrid joined' } default { 'Unknown' } }
     $blocked = $trustType -notin @('AzureAd','Workplace') -or [bool]$correlationError
     $accountEnabled = Get-CleanupProperty $Entra 'accountEnabled'
+    $isManaged = Get-CleanupProperty $Entra 'isManaged'
     [pscustomobject]@{
         'Device Name' = [string](Get-CleanupProperty $Entra 'displayName')
         'Join Type' = $joinType
         Enabled = if ($accountEnabled -eq $true) { 'Yes' } elseif ($accountEnabled -eq $false) { 'No' } else { '' }
-        'Intune managed' = if ($managedMatches.Count) { 'Yes' } else { 'No' }
-        Autopilot = if ($autopilotMatches.Count) { 'Yes' } else { 'No' }
+        'Intune managed' = if ($Verified) { if ($managedMatches.Count) { 'Yes' } else { 'No' } } elseif ($isManaged -eq $true) { 'Yes' } elseif ($isManaged -eq $false) { 'No' } else { '' }
+        Autopilot = if ($Verified) { if ($autopilotMatches.Count) { 'Yes' } else { 'No' } } elseif ($markers.Count) { 'Yes' } else { 'No' }
         'Activity date' = if ($dates.Count) { ($dates | Sort-Object -Descending | Select-Object -First 1) } else { $null }
         'Device ID' = $deviceId
-        Status = if ($correlationError) { $correlationError } elseif ($blocked) { 'Deletion blocked: hybrid or unknown join type' } else { 'Ready' }
+        Status = if ($correlationError) { $correlationError } elseif ($blocked) { 'Deletion blocked: hybrid or unknown join type' } elseif (-not $Verified) { 'Entra indicators only; not verified' } else { 'Ready' }
         ObjectId = [string](Get-CleanupProperty $Entra 'id')
         TenantId = $Tenant
         ManagedDeviceIds = $managedIds
         AutopilotIds = @($autopilotMatches | ForEach-Object { [string](Get-CleanupProperty $_ 'id') })
         AutopilotRemovalRequested = $false
+        InspectionMode = if ($Verified) { 'Verified' } else { 'Entra indicators' }
         CanDelete = -not $blocked
     }
 }
@@ -267,7 +295,7 @@ function Remove-CleanupDeviceRecords {
 if ($PSBoundParameters.ContainsKey('AutopilotRemovalTimeoutSeconds')) {
     Write-Verbose 'AutopilotRemovalTimeoutSeconds is deprecated; the Autopilot-to-Entra delay is fixed at ten seconds.'
 }
-$script:CleanupDeviceProperties = 'id,deviceId,displayName,trustType,approximateLastSignInDateTime,physicalIds,accountEnabled'
+$script:CleanupDeviceProperties = 'id,deviceId,displayName,trustType,approximateLastSignInDateTime,physicalIds,accountEnabled,isManaged'
 $names = @($DeviceName | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Sort-Object -Unique)
 if ($Action -eq 'Inspect') {
     if ($Device) { throw 'Inspection requires a source (CsvPath, DeviceName or Entra lookup), not deletion targets.' }
@@ -293,7 +321,9 @@ $targets = switch ($Action) {
 }
 if (-not @($targets).Count -and -not ($Action -eq 'Inspect' -and $Source -eq 'Entra')) { throw 'No device rows were supplied.' }
 if (-not $SkipGraphConnect) { Import-Module Microsoft.Graph.Authentication -ErrorAction Stop }
-$scopes = @('Device.Read.All','DeviceManagementManagedDevices.Read.All','DeviceManagementServiceConfig.Read.All')
+$verified = $Action -ne 'Inspect' -or $FullVerification
+$scopes = @('Device.Read.All')
+if ($verified) { $scopes += @('DeviceManagementManagedDevices.Read.All','DeviceManagementServiceConfig.Read.All') }
 if ($Action -eq 'Delete' -and -not $WhatIfPreference) {
     $scopes += @('Directory.AccessAsUser.All','DeviceManagementManagedDevices.ReadWrite.All','DeviceManagementServiceConfig.ReadWrite.All')
 }
@@ -309,13 +339,27 @@ if (-not $context -or @($scopes | Where-Object { $_ -notin $context.Scopes }).Co
 }
 if (-not $context -or ($ExpectedTenantId -and $context.TenantId -ne $ExpectedTenantId) -or @($scopes | Where-Object { $_ -notin $context.Scopes }).Count) { throw 'Graph tenant or permission verification failed.' }
 $tenant = [string]$context.TenantId
-$managed = @(Get-CleanupCollection -Uri 'https://graph.microsoft.com/v1.0/deviceManagement/managedDevices?$select=id,azureADDeviceId,lastSyncDateTime')
-$autopilot = @(Get-CleanupCollection -Uri 'https://graph.microsoft.com/v1.0/deviceManagement/windowsAutopilotDeviceIdentities')
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$managed = @(); $autopilot = @()
+$managedIndex = @{}; $autopilotDeviceIndex = @{}; $autopilotManagedIndex = @{}
+if ($verified) {
+    $managed = @(Get-CleanupCollection -Uri 'https://graph.microsoft.com/v1.0/deviceManagement/managedDevices?$select=id,azureADDeviceId,lastSyncDateTime')
+    $autopilot = @(Get-CleanupCollection -Uri 'https://graph.microsoft.com/v1.0/deviceManagement/windowsAutopilotDeviceIdentities')
+    Write-Information "Cleanup inventories: $($managed.Count) Intune and $($autopilot.Count) Autopilot records in $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) seconds."
+    for ($i = 0; $i -lt $managed.Count; $i++) {
+        Add-CleanupIndexEntry $managedIndex ([string](Get-CleanupProperty $managed[$i] 'azureADDeviceId')) $i
+    }
+    for ($i = 0; $i -lt $autopilot.Count; $i++) {
+        Add-CleanupIndexEntry $autopilotDeviceIndex ([string](Get-CleanupProperty $autopilot[$i] 'azureActiveDirectoryDeviceId')) $i
+        Add-CleanupIndexEntry $autopilotManagedIndex ([string](Get-CleanupProperty $autopilot[$i] 'managedDeviceId')) $i
+    }
+    Write-Information "Cleanup inventory indexes ready in $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) seconds."
+}
 $staleCutoff = $null
 if ($Action -eq 'Inspect' -and $Source -eq 'Entra') {
     $staleCutoff = [DateTime]::UtcNow.AddDays(-$InactivityDays)
     $windowsDevices = @(Get-CleanupCollection -Uri "https://graph.microsoft.com/v1.0/devices?`$filter=operatingSystem eq 'Windows'&`$select=$($script:CleanupDeviceProperties)&`$top=999")
-    Write-Information "Entra lookup: $($windowsDevices.Count) Windows device(s); listing those without activity since $($staleCutoff.ToString('yyyy-MM-dd')) UTC."
+    Write-Information "Entra lookup: $($windowsDevices.Count) Windows device(s) retrieved in $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) seconds; listing those without activity since $($staleCutoff.ToString('yyyy-MM-dd')) UTC."
     $targets = @($windowsDevices | ForEach-Object {
         [pscustomobject]@{ Name=[string](Get-CleanupProperty $_ 'displayName'); ObjectId=[string](Get-CleanupProperty $_ 'id'); DeviceId=[string](Get-CleanupProperty $_ 'deviceId'); Entry=$_ }
     })
@@ -335,7 +379,7 @@ foreach ($target in $targets) {
         if (-not $entries.Count) { throw 'Device not found in Entra. No records were changed.' }
         foreach ($entry in $entries) {
             if (-not $seen.Add([string](Get-CleanupProperty $entry 'id'))) { continue }
-            $row = New-CleanupDeviceRow -Entra $entry -Managed $managed -Autopilot $autopilot -Tenant $tenant
+            $row = New-CleanupDeviceRow -Entra $entry -Managed $managed -Autopilot $autopilot -ManagedIndex $managedIndex -AutopilotDeviceIndex $autopilotDeviceIndex -AutopilotManagedIndex $autopilotManagedIndex -Tenant $tenant -Verified $verified
             if ($staleCutoff -and $null -ne $row.'Activity date' -and $row.'Activity date' -ge $staleCutoff) { $row = $null; continue }
             if ($Action -eq 'Delete') {
                 if (-not $row.CanDelete) { throw $row.Status }
@@ -372,6 +416,7 @@ foreach ($target in $targets) {
                 TenantId=$tenant; ManagedDeviceIds=@(); AutopilotIds=@(); AutopilotRemovalRequested=$false; CanDelete=$false
             }
         }
+        Write-Information "Cleanup processing finished in $([Math]::Round($clock.Elapsed.TotalSeconds, 1)) seconds."
         if ($_.Exception -is [TimeoutException] -and $_.Exception.Data['CleanupConfirmationTimeout']) {
             $row.Status = "Pending confirmation: $($_.Exception.Message)"
             $row.CanDelete = $false

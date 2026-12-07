@@ -218,6 +218,7 @@ $devices = .\Features\Invoke-EntraDeviceCleanup.ps1 -CsvPath 'C:\Inputs\devices.
 .\Features\Invoke-EntraDeviceCleanup.ps1 -Action Delete -Device $devices[0] -ExpectedTenantId $devices[0].TenantId -AcknowledgeCloudDeletion -WhatIf -PassThru
 # Stale Windows devices straight from Entra, or exact device names
 $stale = .\Features\Invoke-EntraDeviceCleanup.ps1 -Source Entra -InactivityDays 90 -PassThru
+$verified = .\Features\Invoke-EntraDeviceCleanup.ps1 -Source Entra -InactivityDays 90 -FullVerification -PassThru
 $named = .\Features\Invoke-EntraDeviceCleanup.ps1 -Source Names -DeviceName 'PC-001','PC-002' -PassThru
 .\Features\Invoke-EntraDeviceCleanup.ps1 -Action Disable -Device $stale -ExpectedTenantId $stale[0].TenantId -WhatIf -PassThru
 ```
@@ -226,15 +227,19 @@ The first command inspects devices. The second previews deletion for one inspect
 
 Deletion confirms linked Intune record removal, requests deletion of linked Autopilot registrations, waits ten seconds once after accepted requests, then deletes and confirms any remaining Entra object. Autopilot deregistration completion is not verified. If an Autopilot deletion request fails, Entra deletion is not attempted.
 
-Cleanup reads Intune and Autopilot inventory and validates linkage. Real deletion requires `Directory.AccessAsUser.All`, `DeviceManagementManagedDevices.ReadWrite.All` and `DeviceManagementServiceConfig.ReadWrite.All`. Preview uses read permissions only. In the GUI, uncheck **Preview only** and sign in to grant write permissions before deleting.
+Default inspection uses only Entra data and needs `Device.Read.All`. **Verify Intune and Autopilot** in the GUI, or `-FullVerification` in the CLI, reads both inventories and verifies their linkage; it also needs `DeviceManagementManagedDevices.Read.All` and `DeviceManagementServiceConfig.Read.All`. Disable and deletion, including previews, always reload those inventories and revalidate linkage regardless of inspection mode. Real deletion requires `Directory.AccessAsUser.All`, `DeviceManagementManagedDevices.ReadWrite.All` and `DeviceManagementServiceConfig.ReadWrite.All`. In the GUI, uncheck **Preview only** and sign in to grant write permissions before deleting.
 
 Device sources (GUI **Device source** / `-Source`):
 
 - **CSV file** (`Csv`, default): devices listed in a CSV, as before.
-- **Entra lookup** (`Entra`): all Windows devices whose latest activity (Entra approximate sign-in or Intune sync, whichever is newer) is older than `-InactivityDays` (default 90), plus devices that have never reported activity. Autopilot registration is not required; the **Autopilot** column shows it.
+- **Entra lookup** (`Entra`): Windows devices whose activity is older than `-InactivityDays` (default 90), plus devices with no activity date. Fast inspection uses only Entra approximate sign-in. Full verification uses the latest Entra sign-in or linked Intune sync. Autopilot registration is not required.
 - **Device names** (`Names`): exact, case-insensitive display names, one per line. Every Entra device with a matching name is listed; unknown names are reported as not found.
 
-The GUI defaults to **Entra lookup**, with **Inactive for at least (days)** set to 90. The CLI default remains CSV.
+The GUI defaults to **Entra lookup**, with **Inactive for at least (days)** set to 90. The CLI default remains CSV. For every source, fast-mode **MDM / Intune** is Entra's `isManaged` MDM indicator, not proof of an Intune record; blank means unknown. **Autopilot** Yes/No reflects the presence or absence of the Entra `[ZTDId]:` marker, not a verified registration. Full verification displays actual linked-record matches. The status identifies unverified rows.
+
+**Review before acting:** Fast-mode results can include devices with a recent Intune sync. Entra activity is approximate and can be updated infrequently. Action-time checks revalidate linkage and join type but do **not** enforce the inactivity threshold or require a device to be disabled first. Use full verification and review activity before selecting devices for disable or deletion. Microsoft recommends a disable/grace period and checking the management-system lifecycle before deleting devices; see [stale device guidance](https://learn.microsoft.com/en-us/entra/identity/devices/manage-stale-devices).
+
+Cleanup activity reports inventory and processing timings and, in the GUI, the total time until results are loaded. Network latency, Graph paging and throttling affect actual tenant performance; offline timings do not guarantee a particular live duration.
 
 **Disable selected** (`-Action Disable`) only sets the Entra device `accountEnabled` to false, then re-reads the device to confirm it. Intune and Autopilot records are untouched, already-disabled devices are skipped, and hybrid or unknown join types are blocked. It honours **Preview only**, asks for tenant confirmation, and needs `Directory.AccessAsUser.All` plus Cloud Device Administrator (or higher); the deletion acknowledgement is not required. Deletion does not require the device to be disabled first. A common flow is to load stale devices, disable them, and delete them after a grace period.
 

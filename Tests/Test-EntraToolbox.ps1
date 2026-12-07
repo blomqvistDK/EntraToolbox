@@ -283,6 +283,10 @@ $daysRejected = $false
 try { Get-EntraInvocation $cleanupPage | Out-Null } catch { $daysRejected = $true }
 Assert-EntraTest $daysRejected 'Entra lookup rejects invalid inactivity days'
 $cleanupPage.Controls.InactivityDays.Text = '90'
+Assert-EntraTest (-not $cleanupPage.Controls.FullVerification.IsChecked -and -not (Get-EntraInvocation $cleanupPage).Parameters.ContainsKey('FullVerification')) 'Cleanup defaults to Entra-only inspection'
+$cleanupPage.Controls.FullVerification.IsChecked = $true
+Assert-EntraTest ((Get-EntraInvocation $cleanupPage).Parameters.FullVerification) 'Cleanup forwards full verification option'
+$cleanupPage.Controls.FullVerification.IsChecked = $false
 $cleanupPage.Controls.Source.SelectedItem = 'Device names'
 $cleanupPage.Controls.DeviceNames.Text = " PC-1 `r`n`r`nPC-2"
 $namesInvocation = Get-EntraInvocation $cleanupPage
@@ -1288,18 +1292,36 @@ try {
     @([pscustomobject]@{ displayName='TEST-CLEANUP'; objectType='device'; id=$cleanupState.Entra.id; deviceId=$cleanupState.Entra.deviceId },
       [pscustomobject]@{ displayName='Ignored user'; objectType='user'; id='eeeeeeee-1111-1111-1111-111111111111'; deviceId='' }) |
         Export-Csv -LiteralPath $cleanupCsv -NoTypeInformation -Encoding UTF8
-    $cleanupRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
+    $cleanupState.Entra | Add-Member -NotePropertyName isManaged -NotePropertyValue $true
+    $beforeRequests = $cleanupState.AutopilotRequests
+    $cleanupState.Events.Clear()
+    $fastRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
+    Assert-EntraTest ($fastRows.Count -eq 1 -and $fastRows[0].InspectionMode -eq 'Entra indicators' -and $fastRows[0].'Intune managed' -eq 'Yes' -and $fastRows[0].Autopilot -eq 'Yes' -and $fastRows[0].AutopilotIds.Count -eq 0 -and $cleanupState.AutopilotRequests -eq $beforeRequests -and @($cleanupState.Events | Where-Object { $_ -like 'GET:managedDevices?*' }).Count -eq 0) 'Default inspection uses only unverified Entra indicators'
+    $cleanupState.Entra.isManaged = $null
+    $unknownRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
+    Assert-EntraTest ($unknownRows[0].'Intune managed' -eq '') 'Unknown Entra management state is not reported as No'
+    $cleanupRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -FullVerification -SkipGraphConnect -PassThru)
     Assert-EntraTest ($cleanupRows.Count -eq 1 -and $cleanupRows[0].ObjectId -eq $cleanupState.Entra.id -and $cleanupRows[0].'Device ID' -eq $cleanupState.Entra.deviceId) 'Cleanup imports Entra group export and separates object ID from device ID'
     Assert-EntraTest ($cleanupRows[0].'Intune managed' -eq 'Yes' -and $cleanupRows[0].'Activity date' -eq ([DateTimeOffset]'2026-10-21T08:00:00Z').UtcDateTime) 'Cleanup correlates Intune by registration ID and chooses latest UTC activity'
     Assert-EntraTest ($cleanupRows[0].AutopilotIds.Count -eq 1 -and $cleanupRows[0].CanDelete -and $cleanupState.Writes.Count -eq 0) 'Inspection resolves Autopilot without writes'
     Assert-EntraTest ($cleanupState.AutopilotRequests -eq 1) 'Autopilot inventory uses one plain request without select projection'
+    $savedAutopilot = $cleanupState.Autopilot
+    $cleanupState.Autopilot = @($savedAutopilot) + @(
+        [pscustomobject]@{ id='managed-only'; azureActiveDirectoryDeviceId=''; managedDeviceId='managed-cleanup' },
+        [pscustomobject]@{ id='conflicting'; azureActiveDirectoryDeviceId='dddddddd-9999-9999-9999-999999999999'; managedDeviceId='managed-cleanup' }
+    )
+    $linkedRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -FullVerification -SkipGraphConnect -PassThru)
+    Assert-EntraTest (($linkedRows[0].AutopilotIds -join ',') -eq 'autopilot-1,managed-only,conflicting' -and -not $linkedRows[0].CanDelete -and $linkedRows[0].Status -like '*Conflicting*') 'Indexed verification preserves managed-only links, order, deduplication and conflicting registrations'
+    $cleanupState.Autopilot = $savedAutopilot
     $cleanupState.AutopilotPaging = $true; $cleanupState.AutopilotFailures = 1
     $beforeRequests = $cleanupState.AutopilotRequests
-    $retryRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
+    $retryRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -FullVerification -SkipGraphConnect -PassThru)
     Assert-EntraTest ($retryRows[0].AutopilotIds.Count -eq 1 -and $cleanupState.AutopilotRequests - $beforeRequests -eq 3) 'Transient Autopilot 500 retries and follows the service nextLink before correlating devices'
     $cleanupState.AutopilotPaging = $false
     $requirements = Get-EntraRequirements $cleanupPage @{ Action='Inspect' }
-    Assert-EntraTest ('Directory.AccessAsUser.All' -notin $requirements.Scopes) 'Inspection requests read permissions only'
+    Assert-EntraTest ('Directory.AccessAsUser.All' -notin $requirements.Scopes -and 'DeviceManagementManagedDevices.Read.All' -notin $requirements.Scopes -and 'DeviceManagementServiceConfig.Read.All' -notin $requirements.Scopes) 'Fast inspection requests Entra read permission only'
+    $requirements = Get-EntraRequirements $cleanupPage @{ Action='Inspect'; FullVerification=$true }
+    Assert-EntraTest ('DeviceManagementManagedDevices.Read.All' -in $requirements.Scopes -and 'DeviceManagementServiceConfig.Read.All' -in $requirements.Scopes) 'Full inspection requests inventory read permissions'
     $requirements = Get-EntraRequirements $cleanupPage @{ Action='Delete'; WhatIf=$false }
     Assert-EntraTest ('Directory.AccessAsUser.All' -in $requirements.Scopes -and 'DeviceManagementManagedDevices.ReadWrite.All' -in $requirements.Scopes -and 'DeviceManagementServiceConfig.ReadWrite.All' -in $requirements.Scopes) 'Deletion requires directory, Intune and Autopilot write permissions'
     $requirements = Get-EntraRequirements $cleanupPage @{ Action='Delete'; WhatIf=$true }
@@ -1321,7 +1343,10 @@ try {
         [pscustomobject]@{ id='cccccccc-6666-6666-6666-666666666666'; deviceId='dddddddd-6666-6666-6666-666666666666'; displayName='SYNCED-PC'; trustType='AzureAd'; physicalIds=@(); approximateLastSignInDateTime='2020-01-01T00:00:00Z'; accountEnabled=$true })
     $savedManaged = $cleanupState.Managed
     $cleanupState.Managed = @($savedManaged) + [pscustomobject]@{ id='managed-synced'; azureADDeviceId='dddddddd-6666-6666-6666-666666666666'; lastSyncDateTime=$recentSync }
-    $staleRows = @(& $cleanupPage.Path -Source Entra -InactivityDays 30 -SkipGraphConnect -PassThru)
+    $fastStaleRows = @(& $cleanupPage.Path -Source Entra -InactivityDays 30 -SkipGraphConnect -PassThru)
+    Assert-EntraTest (@($fastStaleRows | Where-Object { $_.'Device Name' -eq 'SYNCED-PC' }).Count -eq 1) 'Fast lookup includes old Entra activity even with recent Intune sync'
+    $cleanupState.Events.Clear()
+    $staleRows = @(& $cleanupPage.Path -Source Entra -InactivityDays 30 -FullVerification -SkipGraphConnect -PassThru)
     $staleNames = @($staleRows | Where-Object { $_.'Device Name' -ne 'TEST-CLEANUP' } | ForEach-Object { $_.'Device Name' } | Sort-Object)
     Assert-EntraTest (($staleNames -join ',') -eq 'NEVER-PC,STALE-PC' -and $cleanupState.Writes.Count -eq 0) 'Entra lookup lists stale and never-active Windows devices but not recent Entra or Intune activity'
     $neverRow = @($staleRows | Where-Object { $_.'Device Name' -eq 'NEVER-PC' })[0]
@@ -1545,7 +1570,7 @@ function Start-Sleep {
     Assert-EntraTest ($cleanupState.Writes.Count -eq 0 -and $hybridRows[0].Status -like '*blocked*') 'Refreshed hybrid identity blocks every deletion stage'
     $cleanupState.Entra.trustType = 'AzureAd'
     $cleanupState.InventoryFailure = $true; $inventoryRejected = $false
-    try { & $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru | Out-Null } catch { $inventoryRejected = $true }
+    try { & $cleanupPage.Path -CsvPath $cleanupCsv -FullVerification -SkipGraphConnect -PassThru | Out-Null } catch { $inventoryRejected = $true }
     Assert-EntraTest ($inventoryRejected -and $cleanupState.Writes.Count -eq 0) 'Failed Intune inventory never becomes unmanaged No'
     $cleanupState.InventoryFailure = $false
     $badTenantArguments = $deleteArguments.Clone(); $badTenantArguments.ExpectedTenantId = 'different-tenant'
@@ -1553,15 +1578,19 @@ function Start-Sleep {
     try { & $cleanupPage.Path @badTenantArguments | Out-Null } catch { $tenantRejected = $true }
     Assert-EntraTest ($tenantRejected -and $cleanupState.Writes.Count -eq 0) 'Cleanup rejects tenant change without writes'
     $cleanupState.Autopilot = @()
-    $markerRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
+    $markerRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -FullVerification -SkipGraphConnect -PassThru)
     Assert-EntraTest (-not $markerRows[0].CanDelete -and $markerRows[0].Status -like '*marker*') 'Unresolved Autopilot marker blocks cleanup'
+    $unverifiedMarker = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
+    $markerPreview = $deleteArguments.Clone(); $markerPreview.Device = $unverifiedMarker
+    $recheckedMarker = @(& $cleanupPage.Path @markerPreview -WhatIf 3>$null)
+    Assert-EntraTest ($unverifiedMarker[0].CanDelete -and -not $recheckedMarker[0].CanDelete -and $recheckedMarker[0].Status -like '*marker*' -and $cleanupState.Writes.Count -eq 0) 'Action revalidates unverified marker and blocks unresolved registration'
     $cleanupState.InventoryFailure = $false; $cleanupState.Managed = @(); $cleanupState.Autopilot = @(); $cleanupState.Entra.physicalIds = @(); $cleanupState.Entra.approximateLastSignInDateTime = $null
     [pscustomobject]@{ DeviceName='TEST-CLEANUP' } | Export-Csv -LiteralPath $cleanupCsv -Delimiter ';' -Encoding UTF8 -NoTypeInformation
-    $unmanagedRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
+    $unmanagedRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -FullVerification -SkipGraphConnect -PassThru)
     Assert-EntraTest ($unmanagedRows[0].'Intune managed' -eq 'No' -and $null -eq $unmanagedRows[0].'Activity date' -and $unmanagedRows[0].CanDelete) 'Simple semicolon name CSV and empty inventories retain unknown date and unmanaged No'
     Assert-EntraTest (@(Select-EntraCleanupRows -Rows $unmanagedRows).Count -eq 1) 'Cleanup includes devices with no activity date'
     $cleanupState.DuplicateName = $true
-    $duplicateRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
+    $duplicateRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -FullVerification -SkipGraphConnect -PassThru)
     Assert-EntraTest ($duplicateRows.Count -eq 2 -and @($duplicateRows.ObjectId | Select-Object -Unique).Count -eq 2) 'Duplicate device names retain separate Entra object IDs'
     $cleanupState.DuplicateName = $false
     $cleanupState.Writes.Clear(); $cleanupState.Removed.Clear(); $cleanupState.Delays.Clear()

@@ -550,6 +550,7 @@ function Get-EntraInvocation {
     switch ($Page.Id) {
         'DeviceCleanup' {
             $parameters.Action = 'Inspect'
+            if ($controls.FullVerification.IsChecked) { $parameters.FullVerification = $true }
             switch ([string]$controls.Source.SelectedItem) {
                 'Entra lookup' {
                     $days = 0
@@ -727,6 +728,10 @@ function Get-EntraRequirements {
     param($Page, [hashtable]$Parameters)
     $modules = @('Microsoft.Graph.Authentication') + $Page.Modules
     $scopes = @($Page.Scopes)
+    if ($Page.Id -eq 'DeviceCleanup' -and ($Parameters['Action'] -in @('Delete','Disable') -or $Parameters['FullVerification'] -or
+        ($Parameters.Count -eq 0 -and ($Page.Controls.FullVerification.IsChecked -or -not $Page.Controls.Preview.IsChecked)))) {
+        $scopes += @('DeviceManagementManagedDevices.Read.All','DeviceManagementServiceConfig.Read.All')
+    }
     if ($Page.Id -eq 'DeviceCleanup' -and (($Parameters['Action'] -eq 'Delete' -and -not $Parameters['WhatIf']) -or
         ($Parameters.Count -eq 0 -and -not $Page.Controls.Preview.IsChecked))) {
         $scopes += @('Directory.AccessAsUser.All','DeviceManagementManagedDevices.ReadWrite.All','DeviceManagementServiceConfig.ReadWrite.All')
@@ -794,8 +799,9 @@ function Get-EntraCleanupEligibleRows {
 
 function Get-EntraCleanupSelection {
     param($Page)
-    $eligible = @(Get-EntraCleanupEligibleRows $Page)
-    @($Page.Table.SelectedItems | Where-Object { $_ -in $eligible })
+    $eligible = [Collections.Generic.HashSet[object]]::new()
+    foreach ($row in (Get-EntraCleanupEligibleRows $Page)) { [void]$eligible.Add($row) }
+    @($Page.Table.SelectedItems | Where-Object { $eligible.Contains($_) })
 }
 
 function Get-EntraCleanupDisableSelection {
@@ -832,7 +838,7 @@ function Get-EntraCleanupDeletionInvocation {
     $preview = [bool]$Page.Controls.Preview.IsChecked
     if (-not $preview -and -not $Page.Controls.Acknowledge.IsChecked) { throw 'Acknowledge remaining cloud Entra deletion before deleting.' }
     $deviceLabel = if ($selected.Count -eq 1) { 'device' } else { 'devices' }
-    $summary = "Delete $($selected.Count) selected ${deviceLabel}?`n`nLinked Intune records and Autopilot registrations will also be deleted."
+    $summary = "Delete $($selected.Count) selected ${deviceLabel}?`n`nLinked Intune records and Autopilot registrations will also be deleted. Inactivity is not rechecked before deletion; Entra-only results may have recent Intune sync activity."
     return @{
         Parameters = @{ Action='Delete'; Device=$selected; ExpectedTenantId=$script:ConnectedTenant; AcknowledgeCloudDeletion=$true; SkipGraphConnect=$true; PassThru=$true; WhatIf=$preview; Confirm=$false }
         Preview = $preview
@@ -849,7 +855,7 @@ function Get-EntraCleanupDisableInvocation {
     return @{
         Parameters = @{ Action='Disable'; Device=$selected; ExpectedTenantId=$script:ConnectedTenant; SkipGraphConnect=$true; PassThru=$true; WhatIf=$preview; Confirm=$false }
         Preview = $preview
-        Summary = "Disable $($selected.Count) selected ${deviceLabel} in Entra? Users can no longer authenticate with the device until it is re-enabled."
+        Summary = "Disable $($selected.Count) selected ${deviceLabel} in Entra? Users can no longer authenticate with the device until it is re-enabled. Inactivity is not rechecked; Entra-only results may have recent Intune sync activity."
     }
 }
 
@@ -1008,7 +1014,7 @@ function Start-EntraOperation {
             Update-EntraResults $Page
         }
         $handle = $powershell.BeginInvoke()
-        $script:Job = @{ PowerShell=$powershell; Handle=$handle; Queue=$queue; State=$state; Page=$Page; Kind=$Kind; Parameters=$invocation.Parameters; Index=@{ Information=0; Warning=0; Error=0; Verbose=0; Progress=0 }; Counts=@{ Processed=0; Success=0; Failed=0; Skipped=0; Preview=0; Other=0 }; ActivityEntries=[Collections.Generic.List[object]]::new(); ExecutionErrors=0; HadWarnings=$false; HadErrors=$false; Cancelled=$false; StopHandle=$null }
+        $script:Job = @{ PowerShell=$powershell; Handle=$handle; Queue=$queue; State=$state; Page=$Page; Kind=$Kind; Parameters=$invocation.Parameters; Index=@{ Information=0; Warning=0; Error=0; Verbose=0; Progress=0 }; Counts=@{ Processed=0; Success=0; Failed=0; Skipped=0; Preview=0; Other=0 }; ActivityEntries=[Collections.Generic.List[object]]::new(); ExecutionErrors=0; HadWarnings=$false; HadErrors=$false; Cancelled=$false; StopHandle=$null; Clock=[Diagnostics.Stopwatch]::StartNew(); LastRefresh=0; ResultsDirty=$false }
         $Page.Progress.IsIndeterminate = $true
         $Page.Status.Text = if ($Kind -eq 'Connect') { 'Signing in...' } elseif ($Kind -eq 'Disconnect') { 'Signing out...' } else { 'Running...' }
         Add-EntraRunSummaryEntry $script:Job 'INFO' "$Kind started."
@@ -1063,7 +1069,12 @@ function Receive-EntraOperation {
             Write-EntraActivity $job.Page $warningMessage 'WARN'
         }
     }
-    if ($received) { Update-EntraResults $job.Page }
+    if ($received) { $job.ResultsDirty = $true }
+    if ($job.ResultsDirty -and ($job.Page.Id -ne 'DeviceCleanup' -or $job.Clock.Elapsed.TotalSeconds -ge ($job.LastRefresh + 2) -or ($job.Handle.IsCompleted -and $job.Queue.IsEmpty))) {
+        Update-EntraResults $job.Page
+        $job.ResultsDirty = $false
+        $job.LastRefresh = $job.Clock.Elapsed.TotalSeconds
+    }
     if (-not $job.Handle.IsCompleted -or -not $job.Queue.IsEmpty) { return }
     foreach ($streamName in @('Information','Warning','Error','Verbose','Progress')) { if ($job.Index[$streamName] -lt $job.PowerShell.Streams.$streamName.Count) { return } }
     $script:Timer.Stop()
@@ -1078,6 +1089,9 @@ function Receive-EntraOperation {
     $job.Page.Status.Text = $status
     $job.Page.Progress.IsIndeterminate = $false
     Write-EntraActivity $job.Page $status $level
+    if ($job.Page.Id -eq 'DeviceCleanup' -and $job.Kind -eq 'Run') {
+        Write-EntraActivity $job.Page ("Cleanup processing and GUI loading: {0} result(s) in {1} seconds." -f $job.Counts.Processed, [Math]::Round($job.Clock.Elapsed.TotalSeconds, 1))
+    }
     if ($job.Kind -eq 'Run' -and $job.Parameters['OutputPath'] -and (Test-Path -LiteralPath $job.Parameters['OutputPath'] -PathType Leaf) -and -not $job.State.Fatal -and -not $job.Cancelled) {
         $job.Page.LastOutput = $job.Parameters['OutputPath']; $job.Page.OpenOutput.IsEnabled = $true
     }
@@ -1287,15 +1301,22 @@ $workspaceNote.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProp
 Add-EntraField $authMethods 'RegistrationLookbackDays' 'Registration lookback days' -Default '365' -Tip 'AuditLogs history to include (1-730 days). Used only when a workspace ID is supplied.'
 Add-EntraField $authMethods 'SignInLookbackDays' '2FA sign-in lookback days' -Default '90' -Tip 'SigninLogs history to include (1-730 days). Used only when a workspace ID is supplied.'
 
-$cleanup = Add-EntraPage -Id 'DeviceCleanup' -Section 'Devices' -Title 'Device Cleanup' -Description 'Device inventory and selected cloud-device cleanup' -RelativePath 'Invoke-EntraDeviceCleanup.ps1' -Scopes @('Device.Read.All','DeviceManagementManagedDevices.Read.All','DeviceManagementServiceConfig.Read.All')
+$cleanup = Add-EntraPage -Id 'DeviceCleanup' -Section 'Devices' -Title 'Device Cleanup' -Description 'Device inventory and selected cloud-device cleanup' -RelativePath 'Invoke-EntraDeviceCleanup.ps1' -Scopes @('Device.Read.All')
 $cleanup.Run.Content = 'Load devices'
 Add-EntraField $cleanup 'Source' 'Device source' 'Choice' @('Entra lookup','CSV file','Device names') -Tip 'Entra lookup: inactive Windows devices. CSV file: devices listed in a CSV. Device names: exact names typed below.'
 Add-EntraField $cleanup 'CsvPath' 'Device CSV' 'File' -Tip 'Entra group/device export or CSV with DeviceName/displayName, deviceId and/or id/ObjectId.'
-Add-EntraField $cleanup 'InactivityDays' 'Inactive for at least (days)' -Default '90' -Tip 'Lists Windows devices whose latest Entra sign-in or Intune sync is older than this, plus devices with no activity date.'
+Add-EntraField $cleanup 'InactivityDays' 'Inactive for at least (days)' -Default '90' -Tip 'Fast mode uses approximate Entra sign-in only; full verification also includes Intune sync. Devices with no activity are included.'
 Add-EntraField $cleanup 'DeviceNames' 'Device names' 'Lines' -Tip 'One exact device name per line. Every Entra device with a matching name is listed.'
+Add-EntraField $cleanup 'FullVerification' 'Verify Intune and Autopilot' 'Check' -Tip 'Off: MDM and Autopilot are unverified Entra indicators, and activity excludes Intune sync. On: inspect linked inventories.'
+$cleanupNote = [Windows.Controls.TextBlock]::new()
+$cleanupNote.Text = '* Fast mode: MDM and Autopilot are unverified Entra indicators; activity excludes Intune sync.'
+$cleanupNote.TextWrapping = 'Wrap'
+$cleanupNote.MaxWidth = 350
+$cleanupNote.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProperty, 'SubTextBrush')
+[void]$cleanup.Fields.FullVerification.Children.Add($cleanupNote)
 Add-EntraField $cleanup 'NameFilter' 'Device name contains'
 Add-EntraField $cleanup 'JoinFilter' 'Join type' 'Choice' @('All','Microsoft Entra joined','Microsoft Entra registered','Microsoft Entra hybrid joined','Unknown')
-Add-EntraField $cleanup 'ManagedFilter' 'Intune managed' 'Choice' @('All','Yes','No')
+Add-EntraField $cleanup 'ManagedFilter' 'MDM / Intune managed' 'Choice' @('All','Yes','No') -Tip 'Fast mode shows the Entra MDM indicator, not verified Intune management.'
 Add-EntraField $cleanup 'Preview' 'Preview only (no changes)' 'Check'
 Add-EntraField $cleanup 'Acknowledge' 'I acknowledge explicit deletion of remaining cloud Entra objects' 'Check'
 $cleanup.Controls.Preview.IsChecked = $true
@@ -1304,6 +1325,8 @@ $cleanup.Table.SelectionMode = 'Extended'
 $cleanup.Table.SelectionUnit = 'FullRow'
 foreach ($name in @('Device Name','Join Type','Enabled','Intune managed','Autopilot','Activity date','Device ID','Status')) {
     $column = [Windows.Controls.DataGridTextColumn]::new(); $column.Header = $name
+    if ($name -eq 'Intune managed') { $column.Header = 'MDM / Intune*' }
+    if ($name -eq 'Autopilot') { $column.Header = 'Autopilot*' }
     $binding = [Windows.Data.Binding]::new($name)
     if ($name -eq 'Activity date') { $binding.StringFormat = 'yyyy-MM-dd HH:mm:ss'; $column.Header = 'Activity date (UTC)' }
     $column.Binding = $binding; $column.SortMemberPath = $name; $column.MinWidth = $(if ($name -in @('Enabled','Autopilot')) { 80 } else { 110 }); $column.MaxWidth = 420
@@ -1341,8 +1364,11 @@ $cleanup.SelectAll.Add_Click({
     if ($script:Job) { return }
     $page = $sender.Tag
     $eligible = @(Get-EntraCleanupEligibleRows $page)
-    $page.Table.SelectedItems.Clear()
-    foreach ($row in $eligible) { [void]$page.Table.SelectedItems.Add($row) }
+    $page.BulkSelecting = $true
+    try {
+        $page.Table.SelectedItems.Clear()
+        foreach ($row in $eligible) { [void]$page.Table.SelectedItems.Add($row) }
+    } finally { $page.BulkSelecting = $false }
     Update-EntraCleanupSelection $page
 })
 $cleanup.ClearSelection.Add_Click({
@@ -1362,7 +1388,7 @@ $cleanup.DisableSelected.Add_Click({
     catch { Write-EntraActivity $sender.Tag $_.Exception.Message 'ERROR' }
 })
 $cleanup.Table.Tag = $cleanup
-$cleanup.Table.Add_SelectionChanged({ param($sender,$eventArgs) Update-EntraCleanupSelection $sender.Tag })
+$cleanup.Table.Add_SelectionChanged({ param($sender,$eventArgs) if (-not $sender.Tag.BulkSelecting) { Update-EntraCleanupSelection $sender.Tag } })
 foreach ($key in @('NameFilter','JoinFilter','ManagedFilter')) {
     $control = $cleanup.Controls[$key]; $control.Tag = $cleanup
     if ($control -is [Windows.Controls.ComboBox]) {
