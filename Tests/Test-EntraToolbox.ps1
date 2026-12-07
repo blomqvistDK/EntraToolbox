@@ -91,6 +91,29 @@ Add-EntraRunSummaryEntry $summaryJob 'WARN' "Managed device name 'D-04753' could
 $formattedSummary = Format-EntraRunSummary $summaryJob
 Assert-EntraTest ($formattedSummary -like '*Activity:*Run started.*Fetching managed devices from device-name input*') 'Run summary includes informational activity context'
 Assert-EntraTest ($formattedSummary -like '*Warnings (2):*D-04514*D-04753*') 'Run summary includes unresolved-device warning details'
+$cleanupSummaryJob = @{
+    Kind='Run'
+    Page=@{
+        Id='DeviceCleanup'
+        Results=@(
+            [pscustomobject]@{ CanDelete=$true; Status='Ready' }
+            [pscustomobject]@{ CanDelete=$false; Status='Deletion blocked: hybrid or unknown join type' }
+            [pscustomobject]@{ CanDelete=$false; Status='Deletion blocked: hybrid or unknown join type' }
+            [pscustomobject]@{ CanDelete=$false; Status='Conflicting Autopilot device linkage.' }
+        )
+    }
+    Parameters=@{ Action='Inspect' }
+    Cancelled=$false
+    Counts=@{ Processed=4; Success=0; Failed=2; Skipped=0; Preview=0; Other=2 }
+    ExecutionErrors=0
+    ActivityEntries=[Collections.Generic.List[object]]::new()
+}
+$cleanupSummary = Format-EntraRunSummary $cleanupSummaryJob
+Assert-EntraTest ($cleanupSummary -like '*Eligible for cleanup: 1*' -and $cleanupSummary -like '*Not eligible for cleanup: 3*') 'Cleanup inspection summary reports eligible and ineligible totals'
+Assert-EntraTest ($cleanupSummary -like '*Conflicting Autopilot device linkage.: 1*' -and $cleanupSummary -like '*Deletion blocked: hybrid or unknown join type: 2*') 'Cleanup inspection summary groups ineligible devices by reason'
+Assert-EntraTest ($cleanupSummary -like '*cleanup revalidates device records*' -and $cleanupSummary -notlike '*Run summary: Processed*') 'Cleanup inspection summary explains revalidation instead of generic outcome totals'
+$cleanupSummaryJob.Cancelled = $true
+Assert-EntraTest ((Format-EntraRunSummary $cleanupSummaryJob) -like '*Cleanup eligibility (partial run):*') 'Cleanup inspection summary identifies partial results'
 $ui.Window.ShowActivated = $false
 $ui.Window.WindowStartupLocation = 'Manual'
 $ui.Window.Left = -10000; $ui.Window.Top = -10000
@@ -1172,7 +1195,7 @@ try {
     $cleanupState = @{
         Entra=[pscustomobject]@{ id='cccccccc-1111-1111-1111-111111111111'; deviceId='dddddddd-1111-1111-1111-111111111111'; displayName='TEST-CLEANUP'; trustType='AzureAd'; physicalIds=@('[ZTDId]:autopilot-1'); approximateLastSignInDateTime='2026-10-20T08:00:00Z'; accountEnabled=$true }
         ExtraDevices=@()
-        Managed=@([pscustomobject]@{ id='managed-cleanup'; azureADDeviceId='dddddddd-1111-1111-1111-111111111111'; lastSyncDateTime='2026-10-21T10:00:00+02:00' })
+        Managed=@([pscustomobject]@{ id='managed-cleanup'; azureADDeviceId='dddddddd-1111-1111-1111-111111111111'; serialNumber='SERIAL-1'; lastSyncDateTime='2026-10-21T10:00:00+02:00' })
         Autopilot=@([pscustomobject]@{ id='autopilot-1'; azureActiveDirectoryDeviceId='dddddddd-1111-1111-1111-111111111111'; managedDeviceId='managed-cleanup' })
         Removed=@{}; Writes=[Collections.Generic.List[string]]::new(); FailStage=''; InventoryFailure=$false; Sticky=$false; DuplicateName=$false; AutoRemoveEntra=$false
         AutopilotRequests=0; AutopilotFailures=0; AutopilotPaging=$false; AutopilotFailureStatus=500
@@ -1230,7 +1253,13 @@ try {
         if ($cleanupState.Removed.ContainsKey(($Uri -split '\?',2)[0])) { throw [EntraCleanupTestException]::new(404) }
         if ($Uri -like '*managedDevices?*') {
             if ($cleanupState.InventoryFailure) { throw [EntraCleanupTestException]::new(403) }
-            return [pscustomobject]@{ value=@($cleanupState.Managed); '@odata.nextLink'=$null }
+            $managedDevices = @($cleanupState.Managed)
+            $decodedUri = [Uri]::UnescapeDataString([string]$Uri)
+            if ($decodedUri -match "\`$filter=serialNumber eq '((?:[^']|'')*)'") {
+                $requestedSerial = $Matches[1].Replace("''", "'")
+                $managedDevices = @($managedDevices | Where-Object { [string]$_.serialNumber -ieq $requestedSerial })
+            }
+            return [pscustomobject]@{ value=$managedDevices; '@odata.nextLink'=$null }
         }
         if ($Uri -match '/windowsAutopilotDeviceIdentities(?:\?|$)') {
             $cleanupState.AutopilotRequests++
@@ -1292,11 +1321,30 @@ try {
     @([pscustomobject]@{ displayName='TEST-CLEANUP'; objectType='device'; id=$cleanupState.Entra.id; deviceId=$cleanupState.Entra.deviceId },
       [pscustomobject]@{ displayName='Ignored user'; objectType='user'; id='eeeeeeee-1111-1111-1111-111111111111'; deviceId='' }) |
         Export-Csv -LiteralPath $cleanupCsv -NoTypeInformation -Encoding UTF8
+    $serialCsv = Join-Path $tempDirectory 'CleanupBySerial.csv'
+    [pscustomobject]@{ SerialNumber='SERIAL-1' } | Export-Csv -LiteralPath $serialCsv -NoTypeInformation -Encoding UTF8
+    $serialRequirements = Get-EntraRequirements $cleanupPage @{ Action='Inspect'; CsvPath=$serialCsv }
+    Assert-EntraTest ('DeviceManagementManagedDevices.Read.All' -in $serialRequirements.Scopes) 'Cleanup GUI requests Intune read permission when CSV includes a serial number'
+    $nameRequirements = Get-EntraRequirements $cleanupPage @{ Action='Inspect'; CsvPath=$cleanupCsv }
+    Assert-EntraTest ('DeviceManagementManagedDevices.Read.All' -notin $nameRequirements.Scopes) 'Name and ID CSV inspection retains Entra-only permissions'
     $cleanupState.Entra | Add-Member -NotePropertyName isManaged -NotePropertyValue $true
     $beforeRequests = $cleanupState.AutopilotRequests
     $cleanupState.Events.Clear()
     $fastRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
     Assert-EntraTest ($fastRows.Count -eq 1 -and $fastRows[0].InspectionMode -eq 'Entra indicators' -and $fastRows[0].'Intune managed' -eq 'Yes' -and $fastRows[0].Autopilot -eq 'Yes' -and $fastRows[0].AutopilotIds.Count -eq 0 -and $cleanupState.AutopilotRequests -eq $beforeRequests -and @($cleanupState.Events | Where-Object { $_ -like 'GET:managedDevices?*' }).Count -eq 0) 'Default inspection uses only unverified Entra indicators'
+    $serialRows = @(& $cleanupPage.Path -CsvPath $serialCsv -SkipGraphConnect -PassThru)
+    Assert-EntraTest ($serialRows.Count -eq 1 -and $serialRows[0].'Serial Number' -eq 'SERIAL-1' -and $serialRows[0].ObjectId -eq $cleanupState.Entra.id -and $serialRows[0].CanDelete) 'Cleanup CSV resolves a serial number through its linked Intune and Entra device'
+    $conflictingSerialCsv = Join-Path $tempDirectory 'CleanupConflictingSerial.csv'
+    [pscustomobject]@{ SerialNumber='SERIAL-CONFLICT'; id=$cleanupState.Entra.id } | Export-Csv -LiteralPath $conflictingSerialCsv -NoTypeInformation -Encoding UTF8
+    $savedSerialManaged = $cleanupState.Managed
+    $cleanupState.Managed = @([pscustomobject]@{ id='managed-conflict'; azureADDeviceId='dddddddd-2222-2222-2222-222222222222'; serialNumber='SERIAL-CONFLICT'; lastSyncDateTime=$null })
+    $conflictingSerialRows = @(& $cleanupPage.Path -CsvPath $conflictingSerialCsv -SkipGraphConnect -PassThru)
+    Assert-EntraTest ($conflictingSerialRows[0].Status -like 'Failed:*serial number and device ID/object ID refer to different devices*' -and -not $conflictingSerialRows[0].CanDelete) 'Cleanup rejects a serial number paired with a different Entra object'
+    $cleanupState.Managed = $savedSerialManaged
+    $cleanupState.Managed = @($savedSerialManaged) + [pscustomobject]@{ id='managed-duplicate'; azureADDeviceId='dddddddd-2222-2222-2222-222222222222'; serialNumber='SERIAL-1'; lastSyncDateTime=$null }
+    $ambiguousSerialRows = @(& $cleanupPage.Path -CsvPath $serialCsv -SkipGraphConnect -PassThru)
+    Assert-EntraTest ($ambiguousSerialRows[0].Status -like 'Failed:*matches multiple Entra devices*' -and -not $ambiguousSerialRows[0].CanDelete) 'Cleanup rejects serial numbers that resolve to multiple Entra devices'
+    $cleanupState.Managed = $savedSerialManaged
     $cleanupState.Entra.isManaged = $null
     $unknownRows = @(& $cleanupPage.Path -CsvPath $cleanupCsv -SkipGraphConnect -PassThru)
     Assert-EntraTest ($unknownRows[0].'Intune managed' -eq '') 'Unknown Entra management state is not reported as No'

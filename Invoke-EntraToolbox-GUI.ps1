@@ -441,10 +441,43 @@ function Add-EntraRunSummaryEntry {
     }
 }
 
+function Format-EntraDeviceCleanupEligibilitySummary {
+    param([object[]]$Results, [switch]$Partial)
+    $eligible = @($Results | Where-Object { $_.CanDelete -eq $true })
+    $ineligible = @($Results | Where-Object { $_.CanDelete -ne $true })
+    $lines = @(
+        "Cleanup eligibility$(if ($Partial) { ' (partial run)' }):"
+        "  Eligible for cleanup: $($eligible.Count)"
+        "  Not eligible for cleanup: $($ineligible.Count)"
+        '  Ineligible reasons:'
+    )
+    if ($ineligible.Count) {
+        $reasonGroups = $ineligible | Group-Object -Property {
+            $status = [string]$_.Status
+            if ([string]::IsNullOrWhiteSpace($status)) { 'Reason not provided' } else { $status }
+        } | Sort-Object Name
+        foreach ($group in $reasonGroups) {
+            $lines += "    $($group.Name): $($group.Count)"
+        }
+    } else {
+        $lines += '    None'
+    }
+    $lines += 'Eligibility is based on inspection results; cleanup revalidates device records.'
+    return $lines -join "`n"
+}
+
 function Format-EntraRunSummary {
     param($Job)
-    $totals = "Run summary$(if ($Job.Cancelled) { ' (partial)' }): Processed $($Job.Counts.Processed); Success $($Job.Counts.Success); Failed $($Job.Counts.Failed); Skipped $($Job.Counts.Skipped); Preview $($Job.Counts.Preview); Other $($Job.Counts.Other)"
-    if ($Job.ExecutionErrors) { $totals += "; Execution errors $($Job.ExecutionErrors)" }
+    $isDeviceCleanupInspection = $Job.Page -and $Job.Page.Id -eq 'DeviceCleanup' -and $Job.Parameters -and $Job.Parameters['Action'] -eq 'Inspect'
+    if ($isDeviceCleanupInspection) {
+        $totals = Format-EntraDeviceCleanupEligibilitySummary @($Job.Page.Results) -Partial:$Job.Cancelled
+    } else {
+        $totals = "Run summary$(if ($Job.Cancelled) { ' (partial)' }): Processed $($Job.Counts.Processed); Success $($Job.Counts.Success); Failed $($Job.Counts.Failed); Skipped $($Job.Counts.Skipped); Preview $($Job.Counts.Preview); Other $($Job.Counts.Other)"
+    }
+    if ($Job.ExecutionErrors) {
+        if ($isDeviceCleanupInspection) { $totals += "`nExecution errors: $($Job.ExecutionErrors)" }
+        else { $totals += "; Execution errors $($Job.ExecutionErrors)" }
+    }
     $summary = ''
     $activityEntries = $Job.ActivityEntries.ToArray()
     $information = @($activityEntries | Where-Object Level -eq 'INFO')
@@ -728,6 +761,21 @@ function Get-EntraRequirements {
     param($Page, [hashtable]$Parameters)
     $modules = @('Microsoft.Graph.Authentication') + $Page.Modules
     $scopes = @($Page.Scopes)
+    if ($Page.Id -eq 'DeviceCleanup') {
+        $cleanupCsvPath = [string]$Parameters['CsvPath']
+        if (-not $cleanupCsvPath -and $Parameters.Count -eq 0 -and $Page.Controls.Source.SelectedItem -eq 'CSV file') {
+            $cleanupCsvPath = $Page.Controls.CsvPath.Text.Trim()
+        }
+        if ($cleanupCsvPath) {
+            foreach ($delimiter in @(',', ';')) {
+                $sample = @(Import-Csv -LiteralPath $cleanupCsvPath -Delimiter $delimiter -Encoding UTF8 -ErrorAction Stop | Select-Object -First 1)
+                if ($sample.Count -and @($sample[0].PSObject.Properties.Name | Where-Object { $_ -in @('serialNumber','Serial Number','Device Serial Number') }).Count) {
+                    $scopes += 'DeviceManagementManagedDevices.Read.All'
+                    break
+                }
+            }
+        }
+    }
     if ($Page.Id -eq 'DeviceCleanup' -and ($Parameters['Action'] -in @('Delete','Disable') -or $Parameters['FullVerification'] -or
         ($Parameters.Count -eq 0 -and ($Page.Controls.FullVerification.IsChecked -or -not $Page.Controls.Preview.IsChecked)))) {
         $scopes += @('DeviceManagementManagedDevices.Read.All','DeviceManagementServiceConfig.Read.All')
@@ -1304,7 +1352,7 @@ Add-EntraField $authMethods 'SignInLookbackDays' '2FA sign-in lookback days' -De
 $cleanup = Add-EntraPage -Id 'DeviceCleanup' -Section 'Devices' -Title 'Device Cleanup' -Description 'Device inventory and selected cloud-device cleanup' -RelativePath 'Invoke-EntraDeviceCleanup.ps1' -Scopes @('Device.Read.All')
 $cleanup.Run.Content = 'Load devices'
 Add-EntraField $cleanup 'Source' 'Device source' 'Choice' @('Entra lookup','CSV file','Device names') -Tip 'Entra lookup: inactive Windows devices. CSV file: devices listed in a CSV. Device names: exact names typed below.'
-Add-EntraField $cleanup 'CsvPath' 'Device CSV' 'File' -Tip 'Entra group/device export or CSV with DeviceName/displayName, deviceId and/or id/ObjectId.'
+Add-EntraField $cleanup 'CsvPath' 'Device CSV' 'File' -Tip 'Entra group/device export or CSV with DeviceName/displayName, deviceId, id/ObjectId or serialNumber/Serial Number.'
 Add-EntraField $cleanup 'InactivityDays' 'Inactive for at least (days)' -Default '90' -Tip 'Fast mode uses approximate Entra sign-in only; full verification also includes Intune sync. Devices with no activity are included.'
 Add-EntraField $cleanup 'DeviceNames' 'Device names' 'Lines' -Tip 'One exact device name per line. Every Entra device with a matching name is listed.'
 Add-EntraField $cleanup 'FullVerification' 'Verify Intune and Autopilot' 'Check' -Tip 'Off: MDM and Autopilot are unverified Entra indicators, and activity excludes Intune sync. On: inspect linked inventories.'
@@ -1330,7 +1378,7 @@ foreach ($name in @('Device Name','Join Type','Enabled','Intune managed','Autopi
     $binding = [Windows.Data.Binding]::new($name)
     if ($name -eq 'Activity date') { $binding.StringFormat = 'yyyy-MM-dd HH:mm:ss'; $column.Header = 'Activity date (UTC)' }
     $column.Binding = $binding; $column.SortMemberPath = $name; $column.MinWidth = $(if ($name -in @('Enabled','Autopilot')) { 80 } else { 110 }); $column.MaxWidth = 420
-    $column.Width = [Windows.Controls.DataGridLength]::new($(switch ($name) { 'Device Name' { 180 } 'Join Type' { 210 } 'Enabled' { 85 } 'Autopilot' { 90 } 'Activity date' { 180 } 'Device ID' { 270 } 'Status' { 260 } default { 125 } }))
+    $column.Width = [Windows.Controls.DataGridLength]::new($(switch ($name) { 'Device Name' { 180 } 'Serial Number' { 150 } 'Join Type' { 210 } 'Enabled' { 85 } 'Autopilot' { 90 } 'Activity date' { 180 } 'Device ID' { 270 } 'Status' { 260 } default { 125 } }))
     $textStyle = [Windows.Style]::new([Windows.Controls.TextBlock])
     [void]$textStyle.Setters.Add([Windows.Setter]::new([Windows.FrameworkElement]::MarginProperty,[Windows.Thickness]::new(7,5,7,5)))
     [void]$textStyle.Setters.Add([Windows.Setter]::new([Windows.Controls.TextBlock]::TextTrimmingProperty,[Windows.TextTrimming]::CharacterEllipsis))

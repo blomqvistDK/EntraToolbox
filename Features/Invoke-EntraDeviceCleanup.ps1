@@ -9,8 +9,10 @@
                including devices that have never reported activity.
       Names  - exact (case-insensitive) display names in -DeviceName; all duplicates are listed.
     DeviceId is the Entra registration ID; Id/ObjectId is the directory object ID.
-    CSV accepts displayName/DeviceName, id/ObjectId and deviceId, with comma or
-    semicolon delimiters. Group exports are restricted to objectType=device rows.
+    CSV accepts displayName/DeviceName, id/ObjectId, deviceId and
+    serialNumber/Serial Number/Device Serial Number, with comma or semicolon
+    delimiters. Serial numbers resolve through Intune managed devices. Group
+    exports are restricted to objectType=device rows.
     By default inspection uses Entra sign-in activity and unverified MDM/Autopilot
     indicators. -FullVerification also reads linked Intune and Autopilot records;
     activity is then the latest Entra sign-in or linked Intune sync (UTC).
@@ -119,7 +121,7 @@ function Get-CleanupCollection {
 function Get-CleanupCsvTargets {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw 'Select an existing device CSV.' }
-    $aliases = @('displayName','DeviceName','Device Name','Name','deviceId','Device ID','id','ObjectId','Object ID')
+    $aliases = @('displayName','DeviceName','Device Name','Name','deviceId','Device ID','id','ObjectId','Object ID','serialNumber','Serial Number','Device Serial Number')
     $rows = @()
     foreach ($delimiter in @(',', ';')) {
         $candidateRows = @(Import-Csv -LiteralPath $Path -Delimiter $delimiter -Encoding UTF8 -ErrorAction Stop)
@@ -128,22 +130,23 @@ function Get-CleanupCsvTargets {
             break
         }
     }
-    if (-not $rows.Count) { throw 'CSV needs displayName/DeviceName, deviceId, or id/ObjectId columns and at least one row.' }
+    if (-not $rows.Count) { throw 'CSV needs a device name, deviceId, id/ObjectId or serialNumber column and at least one row.' }
     foreach ($row in $rows) {
         $objectType = [string](Get-CleanupProperty $row 'objectType')
         if ($objectType -and $objectType -ine 'device') { Write-Warning "Skipping non-device CSV row: $objectType"; continue }
-        $target = [ordered]@{ Name=''; ObjectId=''; DeviceId='' }
+        $target = [ordered]@{ Name=''; ObjectId=''; DeviceId=''; SerialNumber='' }
         foreach ($mapping in @(
             @{ Key='Name'; Names=@('displayName','DeviceName','Device Name','Name') },
             @{ Key='ObjectId'; Names=@('id','ObjectId','Object ID') },
-            @{ Key='DeviceId'; Names=@('deviceId','Device ID') }
+            @{ Key='DeviceId'; Names=@('deviceId','Device ID') },
+            @{ Key='SerialNumber'; Names=@('serialNumber','Serial Number','Device Serial Number') }
         )) {
             $values = @($mapping.Names | ForEach-Object { [string](Get-CleanupProperty $row $_) } |
                 ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
             if ($values.Count -gt 1) { throw "Conflicting CSV aliases for $($mapping.Key)." }
             if ($values.Count) { $target[$mapping.Key] = $values[0] }
         }
-        if (-not ($target.Name -or $target.ObjectId -or $target.DeviceId)) { throw 'A device CSV row has no name or ID.' }
+        if (-not ($target.Name -or $target.ObjectId -or $target.DeviceId -or $target.SerialNumber)) { throw 'A device CSV row has no name, ID or serial number.' }
         foreach ($key in @('ObjectId','DeviceId')) {
             $guid = [guid]::Empty
             if ($target[$key] -and (-not [guid]::TryParse($target[$key], [ref]$guid) -or $guid -eq [guid]::Empty)) { throw "Invalid $key in CSV for '$($target.Name)'." }
@@ -153,13 +156,30 @@ function Get-CleanupCsvTargets {
     }
 }
 
+function Resolve-CleanupSerialNumber {
+    param([string]$SerialNumber)
+    $escapedFilter = [Uri]::EscapeDataString("serialNumber eq '$($SerialNumber.Replace("'", "''"))'")
+    $matches = @(Get-CleanupCollection -Uri "https://graph.microsoft.com/v1.0/deviceManagement/managedDevices?`$filter=$escapedFilter&`$select=id,serialNumber,azureADDeviceId")
+    $matches = @($matches | Where-Object { [string](Get-CleanupProperty $_ 'serialNumber') -ieq $SerialNumber })
+    if (-not $matches.Count) { throw "No Intune-managed device matched serial number '$SerialNumber'." }
+    $deviceIds = @($matches | ForEach-Object { [string](Get-CleanupProperty $_ 'azureADDeviceId') } |
+        Where-Object { $_ -and $_ -ne [guid]::Empty.ToString() } | Select-Object -Unique)
+    if (-not $deviceIds.Count) { throw "Intune device matching serial number '$SerialNumber' is not linked to an Entra device." }
+    if ($deviceIds.Count -gt 1) { throw "Serial number '$SerialNumber' matches multiple Entra devices; use a device ID or object ID instead." }
+    return $deviceIds[0]
+}
+
 function Resolve-CleanupTarget {
     param($Target)
     $properties = $script:CleanupDeviceProperties
+    $serialNumber = [string](Get-CleanupProperty $Target 'SerialNumber')
+    $serialDeviceId = if ($serialNumber) { Resolve-CleanupSerialNumber -SerialNumber $serialNumber } else { '' }
     if ($Target.ObjectId) {
         $found = Invoke-CleanupGraph -Uri "https://graph.microsoft.com/v1.0/devices/$($Target.ObjectId)?`$select=$properties" -AllowMissing
     } elseif ($Target.DeviceId) {
         $found = Get-CleanupCollection -Uri "https://graph.microsoft.com/v1.0/devices?`$filter=deviceId eq '$($Target.DeviceId)'&`$select=$properties"
+    } elseif ($serialDeviceId) {
+        $found = Get-CleanupCollection -Uri "https://graph.microsoft.com/v1.0/devices?`$filter=deviceId eq '$serialDeviceId'&`$select=$properties"
     } else {
         $escaped = [Uri]::EscapeDataString($Target.Name.Replace("'", "''"))
         $found = Get-CleanupCollection -Uri "https://graph.microsoft.com/v1.0/devices?`$filter=displayName eq '$escaped'&`$select=$properties"
@@ -167,6 +187,7 @@ function Resolve-CleanupTarget {
     foreach ($entry in @($found)) {
         if ($null -eq $entry) { continue }
         if ($Target.DeviceId -and (Get-CleanupProperty $entry 'deviceId') -ine $Target.DeviceId) { throw 'CSV object ID and device ID refer to different devices.' }
+        if ($serialDeviceId -and (Get-CleanupProperty $entry 'deviceId') -ine $serialDeviceId) { throw 'CSV serial number and device ID/object ID refer to different devices.' }
         if ($Target.Name -and (Get-CleanupProperty $entry 'displayName') -ine $Target.Name) { throw 'CSV device name differs from the current Entra name. Refresh the CSV before cleanup.' }
         $entry
     }
@@ -180,7 +201,7 @@ function Add-CleanupIndexEntry {
 
 function New-CleanupDeviceRow {
     param($Entra, [array]$Managed, [array]$Autopilot, [hashtable]$ManagedIndex,
-        [hashtable]$AutopilotDeviceIndex, [hashtable]$AutopilotManagedIndex, [string]$Tenant, [bool]$Verified)
+        [hashtable]$AutopilotDeviceIndex, [hashtable]$AutopilotManagedIndex, [string]$Tenant, [bool]$Verified, [string]$SerialNumber)
     $deviceId = [string](Get-CleanupProperty $Entra 'deviceId')
     if (-not $deviceId -or $deviceId -eq [guid]::Empty.ToString()) { throw 'Entra device has no usable registration device ID.' }
     $managedMatches = @()
@@ -222,6 +243,7 @@ function New-CleanupDeviceRow {
     $isManaged = Get-CleanupProperty $Entra 'isManaged'
     [pscustomobject]@{
         'Device Name' = [string](Get-CleanupProperty $Entra 'displayName')
+        'Serial Number' = $SerialNumber
         'Join Type' = $joinType
         Enabled = if ($accountEnabled -eq $true) { 'Yes' } elseif ($accountEnabled -eq $false) { 'No' } else { '' }
         'Intune managed' = if ($Verified) { if ($managedMatches.Count) { 'Yes' } else { 'No' } } elseif ($isManaged -eq $true) { 'Yes' } elseif ($isManaged -eq $false) { 'No' } else { '' }
@@ -322,8 +344,10 @@ $targets = switch ($Action) {
 if (-not @($targets).Count -and -not ($Action -eq 'Inspect' -and $Source -eq 'Entra')) { throw 'No device rows were supplied.' }
 if (-not $SkipGraphConnect) { Import-Module Microsoft.Graph.Authentication -ErrorAction Stop }
 $verified = $Action -ne 'Inspect' -or $FullVerification
+$hasSerialNumberTargets = @($targets | Where-Object { -not [string]::IsNullOrWhiteSpace([string](Get-CleanupProperty $_ 'SerialNumber')) }).Count -gt 0
 $scopes = @('Device.Read.All')
 if ($verified) { $scopes += @('DeviceManagementManagedDevices.Read.All','DeviceManagementServiceConfig.Read.All') }
+elseif ($hasSerialNumberTargets) { $scopes += 'DeviceManagementManagedDevices.Read.All' }
 if ($Action -eq 'Delete' -and -not $WhatIfPreference) {
     $scopes += @('Directory.AccessAsUser.All','DeviceManagementManagedDevices.ReadWrite.All','DeviceManagementServiceConfig.ReadWrite.All')
 }
@@ -379,7 +403,7 @@ foreach ($target in $targets) {
         if (-not $entries.Count) { throw 'Device not found in Entra. No records were changed.' }
         foreach ($entry in $entries) {
             if (-not $seen.Add([string](Get-CleanupProperty $entry 'id'))) { continue }
-            $row = New-CleanupDeviceRow -Entra $entry -Managed $managed -Autopilot $autopilot -ManagedIndex $managedIndex -AutopilotDeviceIndex $autopilotDeviceIndex -AutopilotManagedIndex $autopilotManagedIndex -Tenant $tenant -Verified $verified
+            $row = New-CleanupDeviceRow -Entra $entry -Managed $managed -Autopilot $autopilot -ManagedIndex $managedIndex -AutopilotDeviceIndex $autopilotDeviceIndex -AutopilotManagedIndex $autopilotManagedIndex -Tenant $tenant -Verified $verified -SerialNumber ([string](Get-CleanupProperty $target 'SerialNumber'))
             if ($staleCutoff -and $null -ne $row.'Activity date' -and $row.'Activity date' -ge $staleCutoff) { $row = $null; continue }
             if ($Action -eq 'Delete') {
                 if (-not $row.CanDelete) { throw $row.Status }
@@ -404,14 +428,14 @@ foreach ($target in $targets) {
                     $row.Enabled = 'No'; $row.Status = 'Disabled'
                 } else { $row.Status = 'Preview; no changes' }
             }
-            if ($PassThru) { $row } else { $row | Select-Object 'Device Name','Join Type',Enabled,'Intune managed',Autopilot,'Activity date','Device ID',Status }
+            if ($PassThru) { $row } else { $row | Select-Object 'Device Name','Serial Number','Join Type',Enabled,'Intune managed',Autopilot,'Activity date','Device ID',Status }
         }
     } catch [System.Management.Automation.PipelineStoppedException] {
         throw
     } catch {
         if (-not $row) {
             $row = [pscustomobject]@{
-                'Device Name'=[string](Get-CleanupProperty $target 'Name'); 'Join Type'='Unknown'; Enabled=''; 'Intune managed'=''; Autopilot=''; 'Activity date'=$null
+                'Device Name'=[string](Get-CleanupProperty $target 'Name'); 'Serial Number'=[string](Get-CleanupProperty $target 'SerialNumber'); 'Join Type'='Unknown'; Enabled=''; 'Intune managed'=''; Autopilot=''; 'Activity date'=$null
                 'Device ID'=[string](Get-CleanupProperty $target 'DeviceId'); Status=''; ObjectId=[string](Get-CleanupProperty $target 'ObjectId')
                 TenantId=$tenant; ManagedDeviceIds=@(); AutopilotIds=@(); AutopilotRemovalRequested=$false; CanDelete=$false
             }
