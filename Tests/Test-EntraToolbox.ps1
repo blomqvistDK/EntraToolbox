@@ -21,6 +21,7 @@ $testRoot = Split-Path $PSScriptRoot -Parent
 $sourcePaths = @(
     'Invoke-EntraToolbox-GUI.ps1',
     'Shared\Invoke-EntraToolboxOperation.ps1',
+    'Shared\Set-ToolboxTaskbar.ps1',
     'Features\Add-MembersToAADGroup\Add-MembersToEntraGroup.ps1',
     'Features\Create-AADGroups\Create-EntraSecurityGroupsFromCsv.ps1',
     'Features\Get-PrimaryPCFromEntraUsers\Get-PrimaryPCFromEntraUsers.ps1',
@@ -45,6 +46,7 @@ try {
         [void](New-Item -Path (Split-Path $destination -Parent) -ItemType Directory -Force)
         Copy-Item -LiteralPath (Join-Path $testRoot $relativePath) -Destination $destination
     }
+    Copy-Item -LiteralPath (Join-Path $testRoot 'EntraToolbox.ico') -Destination (Join-Path $portableRoot 'EntraToolbox.ico')
     $customRoot = Join-Path $portableDirectory 'Custom feature tree'
     Copy-Item -LiteralPath (Join-Path $portableRoot 'Features') -Destination $customRoot -Recurse
     Push-Location $portableDirectory
@@ -52,6 +54,31 @@ try {
         $portableLauncher = Join-Path $portableRoot 'Invoke-EntraToolbox-GUI.ps1'
         $portableUi = . $portableLauncher -ValidateOnly
         Assert-EntraTest ($portableUi.PageCount -eq 8 -and $portableUi.MissingScripts -eq 0) 'Copied toolbox resolves all eight features from another directory containing spaces'
+        $portableHandle = [Windows.Interop.WindowInteropHelper]::new($portableUi.Window).Handle
+        $portableRelaunch = [ToolboxTaskbar.WindowProperties]::Read($portableHandle, 2)
+        Assert-EntraTest ($portableUi.Window.Icon -and $portableRelaunch.Contains('"' + $portableLauncher + '"')) 'Copied toolbox loads its window icon and relaunch command from its own path'
+        $portableIconHash = (Get-FileHash -LiteralPath (Join-Path $portableRoot 'EntraToolbox.ico') -Algorithm SHA256).Hash
+        $portableCachedIcon = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('BlomqvistDK.EntraToolbox\Icons\' + $portableIconHash + '.ico')
+        Assert-EntraTest ([ToolboxTaskbar.WindowProperties]::Read($portableHandle, 3) -eq ($portableCachedIcon + ',0') -and (Get-FileHash -LiteralPath $portableCachedIcon -Algorithm SHA256).Hash -eq $portableIconHash) 'Taskbar uses a content-versioned copy of the bundled icon instead of an Explorer-cached source path'
+        $originalTaskbarId = [ToolboxTaskbar.WindowProperties]::Read($portableHandle, 5)
+        Assert-EntraTest ($originalTaskbarId -eq ('BlomqvistDK.EntraToolbox.Icon.' + $portableIconHash.Substring(0, 16))) 'Taskbar group identity includes the icon version to avoid the old group image'
+        Add-Type -AssemblyName System.Drawing
+        $alternateIcon = Join-Path $portableRoot 'Alternate.ico'
+        $iconStream = [IO.File]::Create($alternateIcon)
+        try { [Drawing.SystemIcons]::Information.Save($iconStream) }
+        finally { $iconStream.Dispose() }
+        $taskbarParameters = @{
+            Window = $portableUi.Window
+            IconPath = $alternateIcon
+            LauncherPath = $portableLauncher
+            AppId = 'BlomqvistDK.EntraToolbox'
+            DisplayName = 'Entra Toolbox'
+        }
+        Set-ToolboxTaskbar @taskbarParameters
+        $changedTaskbarId = [ToolboxTaskbar.WindowProperties]::Read($portableHandle, 5)
+        Assert-EntraTest ($changedTaskbarId -ne $originalTaskbarId) 'Replacing the icon changes the Explorer group identity'
+        Set-ToolboxTaskbar @taskbarParameters
+        Assert-EntraTest ([ToolboxTaskbar.WindowProperties]::Read($portableHandle, 5) -eq $changedTaskbarId) 'Unchanged icons retain a stable taskbar group identity'
         Assert-EntraTest (@($portableUi.Pages | Where-Object { -not $_.Path.StartsWith((Join-Path $portableRoot 'Features'),[StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) 'Copied toolbox uses only its bundled feature paths'
         $portableUi.Window.Close()
         $portableUi = $null
@@ -76,6 +103,9 @@ try {
     Remove-Item -LiteralPath 'Function:\Import-Module','Function:\Get-MgContext'
 }
 Assert-EntraTest ($script:WorkerSource -eq (Get-Content -LiteralPath (Join-Path $testRoot 'Shared\Invoke-EntraToolboxOperation.ps1') -Raw)) 'GUI loads the canonical Shared worker without embedding duplicate processing'
+$cleanupTaskbarHandle = [Windows.Interop.WindowInteropHelper]::new($ui.Window).Handle
+$expectedTaskbarId = 'BlomqvistDK.EntraToolbox.Icon.' + (Get-FileHash -LiteralPath (Join-Path $testRoot 'EntraToolbox.ico') -Algorithm SHA256).Hash.Substring(0, 16)
+Assert-EntraTest ($ui.Window.Icon -and [ToolboxTaskbar.WindowProperties]::Read($cleanupTaskbarHandle, 5) -eq $expectedTaskbarId -and [ToolboxTaskbar.WindowProperties]::Read($cleanupTaskbarHandle, 4) -eq 'Entra Toolbox') 'Entra GUI has its own icon and window taskbar identity'
 Assert-EntraTest ((Get-EntraOutcomeCategory ([pscustomobject]@{ Status='Added' })) -eq 'Success') 'Outcome classifier counts successful results'
 Assert-EntraTest ((Get-EntraOutcomeCategory ([pscustomobject]@{ Status='Created'; Membership='Failed: denied' })) -eq 'Failed') 'Outcome classifier gives failure precedence for compound results'
 Assert-EntraTest ((Get-EntraOutcomeCategory ([pscustomobject]@{ Status='Already a member' })) -eq 'Skipped') 'Outcome classifier counts no-op results as skipped'

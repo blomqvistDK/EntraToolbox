@@ -28,6 +28,8 @@
             Features\Invoke-EntraDeviceCleanup.ps1
             Features\ExtensionAttributes\Set-ExtensionAttribute.ps1
             Shared\Invoke-EntraToolboxOperation.ps1
+            Shared\Set-ToolboxTaskbar.ps1
+            EntraToolbox.ico
         Use the matching updated versions of these scripts, including their optional
         GUI integration parameters. Do not flatten the subfolders. -ScriptsRoot can
         point to another directory containing the same structure as Features.
@@ -223,6 +225,8 @@ $script:CloseRequested = $false
 </Window>
 '@
 $script:Window = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($xaml))
+. (Join-Path $PSScriptRoot 'Shared\Set-ToolboxTaskbar.ps1')
+Set-ToolboxTaskbar -Window $script:Window -IconPath (Join-Path $PSScriptRoot 'EntraToolbox.ico') -LauncherPath $PSCommandPath -AppId 'BlomqvistDK.EntraToolbox' -DisplayName 'Entra Toolbox'
 $script:PagesHost = $script:Window.FindName('PagesHost')
 $script:Navigation = $script:Window.FindName('Navigation')
 $script:Pages = [Collections.Generic.List[object]]::new()

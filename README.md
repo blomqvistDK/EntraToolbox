@@ -2,9 +2,14 @@
 
 The existing seven-page GUI is backed by standalone, parameter-driven feature scripts. Keep the whole `EntraToolbox` folder together when moving or copying it. Internal feature and worker paths resolve relative to the launcher, not the current working directory.
 
+The toolbox window has its own icon and can be pinned from its taskbar button. A pinned item uses the current PowerShell executable (or the matching edition when hosted elsewhere), `-NoProfile`, and default toolbox settings; tenant and other command-line arguments are not retained. Script execution must be allowed by the applicable PowerShell execution policy. If the toolbox folder is moved, unpin and pin it again. Keep `EntraToolbox.ico` and `Shared\Set-ToolboxTaskbar.ps1` with the launcher. The separate PowerShell console retains its own icon.
+
+The taskbar uses a content-versioned copy of the bundled icon in `%LOCALAPPDATA%\BlomqvistDK.EntraToolbox\Icons` and an icon-versioned taskbar group identity so Windows does not reuse an older group image after an update. The identity stays the same while the icon is unchanged. Close and reopen the toolbox after updating it. After an icon change, unpin any existing pinned item and pin the reopened toolbox again; the old pin belongs to the previous taskbar identity.
+
 ```text
 EntraToolbox/
 |-- Invoke-EntraToolbox-GUI.ps1
+|-- EntraToolbox.ico
 |-- Features/
 |   |-- Add-MembersToAADGroup/Add-MembersToEntraGroup.ps1
 |   |-- Create-AADGroups/Create-EntraSecurityGroupsFromCsv.ps1
@@ -14,11 +19,12 @@ EntraToolbox/
 |   |-- ExtensionAttributes/Set-ExtensionAttribute.ps1
 |   `-- Invoke-EntraDeviceCleanup.ps1
 |-- Shared/Invoke-EntraToolboxOperation.ps1
+|-- Shared/Set-ToolboxTaskbar.ps1
 |-- Tests/Test-EntraToolbox.ps1
 `-- README.md
 ```
 
-No bundled runtime templates or resources are required, so there is no `Resources` directory. Existing sample files, reports, unrelated tools, and dated backups remain outside this folder. The old launcher and active feature scripts were moved completely; update existing shortcuts and automation paths.
+No bundled runtime templates are required, so there is no `Resources` directory. Existing sample files, reports, unrelated tools, and dated backups remain outside this folder. The old launcher and active feature scripts were moved completely; update existing shortcuts and automation paths.
 
 ## PowerShell Modules
 
