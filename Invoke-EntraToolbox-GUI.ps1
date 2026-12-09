@@ -1285,7 +1285,7 @@ function Add-EntraPage {
     return $page
 }
 
-$members = Add-EntraPage -Id 'Members' -Section 'Groups' -Title 'Add Group Members' -Description 'Groups, users and devices' -RelativePath 'Add-MembersToAADGroup\Add-MembersToEntraGroup.ps1' -Modules @('Microsoft.Graph.Groups') -Scopes @('GroupMember.ReadWrite.All','Group.Read.All','User.Read.All','Device.Read.All')
+$members = Add-EntraPage -Id 'Members' -Section 'Groups' -Title 'Add Group Members' -Description 'Add users, devices or groups to an Entra group in bulk, from names/UPNs typed in or a text file. Supports a WhatIf preview before any membership changes.' -RelativePath 'Add-MembersToAADGroup\Add-MembersToEntraGroup.ps1' -Modules @('Microsoft.Graph.Groups') -Scopes @('GroupMember.ReadWrite.All','Group.Read.All','User.Read.All','Device.Read.All')
 Add-EntraField $members 'TargetGroupName' 'Target group name'
 Add-EntraField $members 'MemberType' 'Member type' 'Choice' @('Groups','Users','Devices')
 Add-EntraField $members 'Source' 'Member source' 'Choice' @('Names','Text file')
@@ -1293,7 +1293,7 @@ Add-EntraField $members 'WhatIf' 'WhatIf preview (no membership changes)' 'Check
 Add-EntraField $members 'MemberNames' 'Member names / UPNs' 'Lines' -Tip 'One display name or UPN per line.'
 Add-EntraField $members 'MemberFile' 'Member text file' 'File'
 
-$groups = Add-EntraPage -Id 'Groups' -Section 'Groups' -Title 'Create Security Groups' -Description 'CSV group creation and nested membership' -RelativePath 'Create-AADGroups\Create-EntraSecurityGroupsFromCsv.ps1' -Modules @('Microsoft.Graph.Groups') -Scopes @('Group.ReadWrite.All','Directory.ReadWrite.All')
+$groups = Add-EntraPage -Id 'Groups' -Section 'Groups' -Title 'Create Security Groups' -Description 'Create many Entra security groups from a CSV (name and description) and optionally nest existing groups as members.' -RelativePath 'Create-AADGroups\Create-EntraSecurityGroupsFromCsv.ps1' -Modules @('Microsoft.Graph.Groups') -Scopes @('Group.ReadWrite.All','Directory.ReadWrite.All')
 Add-EntraField $groups 'CsvPath' 'Security groups CSV' 'File' -Tip 'Semicolon-delimited: GroupName;Description. Optional: MemberGroup, MemberGroupName, GroupMember or Member.'
 $previewButton = New-EntraButton -Text 'Preview CSV' -Tip 'Preview security groups CSV'
 $previewButton.Margin = [Windows.Thickness]::new(0,17,0,8); $previewButton.VerticalAlignment = 'Top'
@@ -1308,7 +1308,7 @@ $previewButton.Add_Click({
 
 $desktop = [Environment]::GetFolderPath('Desktop')
 if (-not $desktop) { $desktop = $HOME }
-$primary = Add-EntraPage -Id 'PrimaryPC' -Section 'User-Device Affinity' -Title 'Find Primary PCs' -Description 'Find Windows PCs through Entra associations or successful Windows Sign In events' -RelativePath 'Get-PrimaryPCFromEntraUsers\Get-PrimaryPCFromEntraUsers.ps1' -Modules @('Microsoft.Graph.Groups','Microsoft.Graph.Users','Microsoft.Graph.Identity.DirectoryManagement') -Scopes @('User.Read.All','GroupMember.Read.All','Device.Read.All')
+$primary = Add-EntraPage -Id 'PrimaryPC' -Section 'User-Device Affinity' -Title 'Find Primary PCs' -Description 'Find the primary Windows PC(s) of users you provide (Entra group, CSV or UPN list), either from the devices registered/owned by each user in Entra or from successful Windows sign-in events in the sign-in logs. Exports an Entra import CSV.' -RelativePath 'Get-PrimaryPCFromEntraUsers\Get-PrimaryPCFromEntraUsers.ps1' -Modules @('Microsoft.Graph.Groups','Microsoft.Graph.Users','Microsoft.Graph.Identity.DirectoryManagement') -Scopes @('User.Read.All','GroupMember.Read.All','Device.Read.All')
 Add-EntraField $primary 'Source' 'User source' 'Choice' @('Choose a source','Group name','Group ID','User CSV','User UPNs')
 Add-EntraField $primary 'GroupName' 'Group name'
 Add-EntraField $primary 'GroupId' 'Group ID' -Tip 'Entra group object ID (GUID).'
@@ -1322,7 +1322,7 @@ Add-EntraField $primary 'OnlyIntuneDevices' 'Only devices in Intune' 'Check' -Ti
 Add-EntraField $primary 'Verbose' 'Verbose logging' 'Check' -Tip 'Include per-device lookup details in the activity log.'
 Add-EntraField $primary 'OutputPath' 'Entra import CSV output' 'Save' -Default (Join-Path $desktop 'PrimaryPCs.csv')
 
-$lastUser = Add-EntraPage -Id 'LastUser' -Section 'User-Device Affinity' -Title 'Device Last User(s)' -Description 'Intune managed devices and selected logged-on user details' -RelativePath 'Get-DevicesLastUser.ps1' -Scopes @('DeviceManagementManagedDevices.Read.All','DeviceManagementManagedDevices.ReadWrite.All','DeviceManagementConfiguration.Read.All','DeviceManagementConfiguration.ReadWrite.All','User.Read.All')
+$lastUser = Add-EntraPage -Id 'LastUser' -Section 'User-Device Affinity' -Title 'Device Last User(s)' -Description 'Find who last used (or most often used) Intune managed devices. Pick devices by name, Entra group, CSV or all devices, and get the logged-on user(s) with optional extension attributes in a CSV report.' -RelativePath 'Get-DevicesLastUser.ps1' -Scopes @('DeviceManagementManagedDevices.Read.All','DeviceManagementManagedDevices.ReadWrite.All','DeviceManagementConfiguration.Read.All','DeviceManagementConfiguration.ReadWrite.All','User.Read.All')
 Add-EntraField $lastUser 'Source' 'Device source' 'Choice' @('Choose a source','Device names','Entra group','CSV file','All devices')
 Add-EntraField $lastUser 'UserMode' 'User selection' 'Choice' @('Latest logged-on user','Most logged-on user(s)','All logged-on users') -Tip 'Latest: newest logon. Most: count userId occurrences in usersLoggedOn and return all tied winners. All: each distinct logged-on user, newest first. One row per device/user; primary-user fallback when no logged-on userId is available.'
 Add-EntraField $lastUser 'ExtensionAttributeNumbers' 'User extension attribute columns (optional)' 'CheckList' @(1..15 | ForEach-Object { "extensionAttribute$_" }) -Default 'Choose attributes' -Tip 'Select columns for the next run and CSV exports. Values come from each resolved user; unset attributes are blank.'
@@ -1331,7 +1331,7 @@ Add-EntraField $lastUser 'DeviceName' 'Device names' 'Lines' -Tip 'One Intune ma
 Add-EntraField $lastUser 'GroupNameOrId' 'Entra group name or ID' -Tip 'Must resolve to exactly one Entra group. Only direct device members are included.'
 Add-EntraField $lastUser 'CsvPath' 'Device CSV' 'File' -Tip 'DeviceId, ManagedDeviceId or Id (Intune or Entra device ID); or DeviceName, ManagedDeviceName, Name or displayName. ID takes precedence. Entra group member exports work as-is.'
 
-$attributes = Add-EntraPage -Id 'Attributes' -Section 'Users' -Title 'User Extension Attributes' -Description 'Cloud-managed user extension attributes' -RelativePath 'ExtensionAttributes\Set-ExtensionAttribute.ps1' -Scopes @('User.ReadWrite.All')
+$attributes = Add-EntraPage -Id 'Attributes' -Section 'Users' -Title 'User Extension Attributes' -Description 'Set or clear a user extension attribute (1-15) for many users at once, from a UPN list or CSV. Cloud-managed users only; synced attributes must be changed in on-premises AD.' -RelativePath 'ExtensionAttributes\Set-ExtensionAttribute.ps1' -Scopes @('User.ReadWrite.All')
 Add-EntraField $attributes 'Source' 'User source' 'Choice' @('UPN list','CSV file')
 Add-EntraField $attributes 'AttributeNumber' 'Extension attribute' 'Choice' @('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15')
 Add-EntraField $attributes 'UserPrincipalName' 'User UPNs' 'Lines' -Tip 'One UPN per line. Synced attributes must be changed in on-premises AD.'
@@ -1340,7 +1340,7 @@ Add-EntraField $attributes 'Action' 'Attribute action' 'Choice' @('Set','Clear')
 Add-EntraField $attributes 'Value' 'Attribute value'
 Add-EntraField $attributes 'WhatIf' 'WhatIf preview (no attribute changes)' 'Check'
 
-$authMethods = Add-EntraPage -Id 'AuthMethods' -Section 'Users' -Title 'User Authentication Methods' -Description 'MFA registration, registered authentication methods, and optional Log Analytics history' -RelativePath 'Get-UserAuthMethodReport.ps1' -Scopes @('User.Read.All','AuditLog.Read.All','UserAuthenticationMethod.Read.All')
+$authMethods = Add-EntraPage -Id 'AuthMethods' -Section 'Users' -Title 'User Authentication Methods' -Description 'Report each user''s MFA registration status and registered authentication methods, to find users without MFA. Optionally adds registration and 2FA sign-in history from Log Analytics.' -RelativePath 'Get-UserAuthMethodReport.ps1' -Scopes @('User.Read.All','AuditLog.Read.All','UserAuthenticationMethod.Read.All')
 Add-EntraField $authMethods 'LogAnalyticsWorkspaceId' 'Log Analytics workspace ID' -Tip 'Optional GUID. Leave blank to skip Log Analytics; supplying an ID also requires Az.Accounts, Az.OperationalInsights, Azure sign-in, and Log Analytics Reader access.'
 $authMethods.Fields.LogAnalyticsWorkspaceId.Width = 560
 $workspaceNote = [Windows.Controls.TextBlock]::new()
@@ -1353,7 +1353,7 @@ $workspaceNote.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProp
 Add-EntraField $authMethods 'RegistrationLookbackDays' 'Registration lookback days' -Default '365' -Tip 'AuditLogs history to include (1-730 days). Used only when a workspace ID is supplied.'
 Add-EntraField $authMethods 'SignInLookbackDays' '2FA sign-in lookback days' -Default '90' -Tip 'SigninLogs history to include (1-730 days). Used only when a workspace ID is supplied.'
 
-$cleanup = Add-EntraPage -Id 'DeviceCleanup' -Section 'Devices' -Title 'Device Cleanup' -Description 'Device inventory and selected cloud-device cleanup' -RelativePath 'Invoke-EntraDeviceCleanup.ps1' -Scopes @('Device.Read.All')
+$cleanup = Add-EntraPage -Id 'DeviceCleanup' -Section 'Devices' -Title 'Device Cleanup' -Description 'Find stale or unwanted Entra devices (inactive Windows devices, a CSV, or device names), review their Intune/Autopilot status, and delete the ones you select. Preview mode makes no changes.' -RelativePath 'Invoke-EntraDeviceCleanup.ps1' -Scopes @('Device.Read.All')
 $cleanup.Run.Content = 'Load devices'
 Add-EntraField $cleanup 'Source' 'Device source' 'Choice' @('Entra lookup','CSV file','Device names') -Tip 'Entra lookup: inactive Windows devices. CSV file: devices listed in a CSV. Device names: exact names typed below.'
 Add-EntraField $cleanup 'CsvPath' 'Device CSV' 'File' -Tip 'Entra group/device export or CSV with DeviceName/displayName, deviceId, id/ObjectId or serialNumber/Serial Number.'
@@ -1390,7 +1390,7 @@ foreach ($name in @('Device Name','Join Type','Enabled','Intune managed','Autopi
     $column.ElementStyle = $textStyle
     [void]$cleanup.Table.Columns.Add($column)
 }
-$bitLocker = Add-EntraPage -Id 'BitLocker' -Section 'Devices' -Title 'BitLocker Key Presence' -Description 'Check recovery-key presence, newest key creation date, and Entra last sign-in for Intune-managed Windows devices' -RelativePath 'Get-IntuneBitLockerKeyPresence.ps1' -Scopes @('BitlockerKey.ReadBasic.All','DeviceManagementManagedDevices.Read.All','Device.Read.All')
+$bitLocker = Add-EntraPage -Id 'BitLocker' -Section 'Devices' -Title 'BitLocker Key Presence' -Description 'Check whether Intune-managed Windows devices have a BitLocker recovery key stored in Entra, with the newest key date and last Entra sign-in. Pick devices by name, Entra group, CSV or all devices.' -RelativePath 'Get-IntuneBitLockerKeyPresence.ps1' -Scopes @('BitlockerKey.ReadBasic.All','DeviceManagementManagedDevices.Read.All','Device.Read.All')
 $bitLocker.Table.Tag = 'BitLocker'
 Add-EntraField $bitLocker 'Source' 'Device source' 'Choice' @('Choose a source','All devices','Device names','CSV file','Entra group')
 Add-EntraField $bitLocker 'DeviceName' 'Device names' 'Lines' -Tip 'One exact Intune-managed Windows device name per line.'
