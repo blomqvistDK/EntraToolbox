@@ -21,6 +21,7 @@
         relative to the GUI directory:
             Features\Add-MembersToAADGroup\Add-MembersToEntraGroup.ps1
             Features\Create-AADGroups\Create-EntraSecurityGroupsFromCsv.ps1
+            Features\Export-EntraGroupMembers\Export-EntraGroupMembers.ps1
             Features\Get-PrimaryPCFromEntraUsers\Get-PrimaryPCFromEntraUsers.ps1
             Features\Get-DevicesLastUser.ps1
             Features\Get-UserAuthMethodReport.ps1
@@ -624,6 +625,14 @@ function Get-EntraInvocation {
             $parameters.WhatIf = $preview; $parameters.Confirm = $false
             $summary = "Add $($entries.Count) $($parameters.MemberType.ToLowerInvariant()) to group '$target'."
         }
+        'ExportMembers' {
+            $group = $controls.GroupNameOrId.Text.Trim()
+            if (-not $group) { throw 'Enter an Entra group name or ID.' }
+            $parameters.GroupNameOrId = $group
+            $nested = [bool]$controls.IncludeNested.IsChecked
+            if ($nested) { $parameters.IncludeNested = $true }
+            $summary = "List $(if ($nested) { 'direct and nested' } else { 'direct' }) members of Entra group '$group'."
+        }
         'Groups' {
             $path = $controls.CsvPath.Text.Trim()
             $rows = @(Read-EntraCsv -Path $path -Headers @('GroupName','Description') -Delimiter ';')
@@ -942,6 +951,8 @@ function Update-EntraRunAvailability {
         $sourceFields = @{ 'Group name'='GroupName'; 'Group ID'='GroupId'; 'User CSV'='CsvPath'; 'User UPNs'='UserPrincipalName' }
         $selectedField = $sourceFields[[string]$Page.Controls.Source.SelectedItem]
         $hasInput = $selectedField -and -not [string]::IsNullOrWhiteSpace($Page.Controls[$selectedField].Text)
+    } elseif ($Page.Id -eq 'ExportMembers') {
+        $hasInput = -not [string]::IsNullOrWhiteSpace($Page.Controls.GroupNameOrId.Text)
     } elseif ($Page.Id -eq 'BitLocker') {
         switch ([string]$Page.Controls.Source.SelectedItem) {
             'All devices' { $hasInput = $true }
@@ -1306,6 +1317,10 @@ $previewButton.Add_Click({
     } catch { Write-EntraActivity $groups $_.Exception.Message 'ERROR' }
 })
 
+$exportMembers = Add-EntraPage -Id 'ExportMembers' -Section 'Groups' -Title 'Export Group Members' -Description 'List the users, devices and groups in an Entra group, optionally including nested group members, then export the results to CSV.' -RelativePath 'Export-EntraGroupMembers\Export-EntraGroupMembers.ps1' -Modules @() -Scopes @('Group.Read.All','GroupMember.Read.All')
+Add-EntraField $exportMembers 'GroupNameOrId' 'Entra group name or ID' -Tip 'Must resolve to exactly one Entra group.'
+Add-EntraField $exportMembers 'IncludeNested' 'Include nested group members' 'Check' -Tip 'Also list members of nested groups (transitive membership).'
+
 $desktop = [Environment]::GetFolderPath('Desktop')
 if (-not $desktop) { $desktop = $HOME }
 $primary = Add-EntraPage -Id 'PrimaryPC' -Section 'User-Device Affinity' -Title 'Find Primary PCs' -Description 'Find the primary Windows PC(s) of users you provide (Entra group, CSV or UPN list), either from the devices registered/owned by each user in Entra or from successful Windows sign-in events in the sign-in logs. Exports an Entra import CSV.' -RelativePath 'Get-PrimaryPCFromEntraUsers\Get-PrimaryPCFromEntraUsers.ps1' -Modules @('Microsoft.Graph.Groups','Microsoft.Graph.Users','Microsoft.Graph.Identity.DirectoryManagement') -Scopes @('User.Read.All','GroupMember.Read.All','Device.Read.All')
@@ -1460,6 +1475,9 @@ foreach ($page in $script:Pages) {
             param($sender,$eventArgs)
             Update-EntraForm $sender.Tag
         })
+    } elseif ($page.Id -eq 'ExportMembers') {
+        $page.Controls.GroupNameOrId.Tag = $page
+        $page.Controls.GroupNameOrId.Add_TextChanged({ param($sender,$eventArgs) Update-EntraRunAvailability $sender.Tag })
     } elseif ($page.Id -eq 'BitLocker') {
         foreach ($key in @('DeviceName','CsvPath','GroupNameOrId')) {
             $page.Controls[$key].Tag = $page

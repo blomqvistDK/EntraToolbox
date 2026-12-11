@@ -24,6 +24,7 @@ $sourcePaths = @(
     'Shared\Set-ToolboxTaskbar.ps1',
     'Features\Add-MembersToAADGroup\Add-MembersToEntraGroup.ps1',
     'Features\Create-AADGroups\Create-EntraSecurityGroupsFromCsv.ps1',
+    'Features\Export-EntraGroupMembers\Export-EntraGroupMembers.ps1',
     'Features\Get-PrimaryPCFromEntraUsers\Get-PrimaryPCFromEntraUsers.ps1',
     'Features\Get-DevicesLastUser.ps1',
     'Features\Get-UserAuthMethodReport.ps1',
@@ -53,7 +54,7 @@ try {
     try {
         $portableLauncher = Join-Path $portableRoot 'Invoke-EntraToolbox-GUI.ps1'
         $portableUi = . $portableLauncher -ValidateOnly
-        Assert-EntraTest ($portableUi.PageCount -eq 8 -and $portableUi.MissingScripts -eq 0) 'Copied toolbox resolves all eight features from another directory containing spaces'
+        Assert-EntraTest ($portableUi.PageCount -eq 9 -and $portableUi.MissingScripts -eq 0) 'Copied toolbox resolves all nine features from another directory containing spaces'
         $portableHandle = [Windows.Interop.WindowInteropHelper]::new($portableUi.Window).Handle
         $portableRelaunch = [ToolboxTaskbar.WindowProperties]::Read($portableHandle, 2)
         Assert-EntraTest ($portableUi.Window.Icon -and $portableRelaunch.Contains('"' + $portableLauncher + '"')) 'Copied toolbox loads its window icon and relaunch command from its own path'
@@ -83,7 +84,7 @@ try {
         $portableUi.Window.Close()
         $portableUi = $null
         $customUi = . $portableLauncher -ScriptsRoot $customRoot -ValidateOnly
-        Assert-EntraTest ($customUi.PageCount -eq 8 -and $customUi.MissingScripts -eq 0) 'ScriptsRoot override retains the existing nested feature layout'
+        Assert-EntraTest ($customUi.PageCount -eq 9 -and $customUi.MissingScripts -eq 0) 'ScriptsRoot override retains the existing nested feature layout'
         Assert-EntraTest (@($customUi.Pages | Where-Object { -not $_.Path.StartsWith($customRoot,[StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) 'Custom feature root does not change bundled Shared worker resolution'
         $customUi.Window.Close()
         $customUi = $null
@@ -196,7 +197,7 @@ Assert-EntraTest ($statusLight.Fill.Color -eq $ui.Window.Resources['ErrorBrush']
         $page.Activity.IsExpanded = $false
     }
 }
-Assert-EntraTest ($ui.PageCount -eq 8 -and $ui.MissingScripts -eq 0) 'Eight pages and companion script paths'
+Assert-EntraTest ($ui.PageCount -eq 9 -and $ui.MissingScripts -eq 0) 'Nine pages and companion script paths'
 $launcherHelp = Get-Content -LiteralPath (Join-Path $testRoot 'Invoke-EntraToolbox-GUI.ps1') -Raw
 $launcherHelp = $launcherHelp.Substring(0,$launcherHelp.IndexOf('#>'))
 foreach ($descriptor in $ui.Pages) {
@@ -207,7 +208,7 @@ Assert-EntraTest ($ui.Window.FindName('PageTitle').Text -eq 'Find Primary PCs') 
 $navLayout = @(foreach ($child in $script:Navigation.Children) {
     if ($child -is [Windows.Controls.TextBlock]) { "[$($child.Text)]" } else { foreach ($item in $child.Children) { $item.Content } }
 }) -join '|'
-Assert-EntraTest ($navLayout -eq '[USER-DEVICE AFFINITY]|Find Primary PCs|Device Last User(s)|[GROUPS]|Add Group Members|Create Security Groups|[USERS]|User Extension Attributes|User Authentication Methods|[DEVICES]|Device Cleanup|BitLocker Key Presence') "Menu groups features under section headings: $navLayout"
+Assert-EntraTest ($navLayout -eq '[USER-DEVICE AFFINITY]|Find Primary PCs|Device Last User(s)|[GROUPS]|Add Group Members|Create Security Groups|Export Group Members|[USERS]|User Extension Attributes|User Authentication Methods|[DEVICES]|Device Cleanup|BitLocker Key Presence') "Menu groups features under section headings: $navLayout"
 Assert-EntraTest (@($ui.Pages | Where-Object { $_.Navigation.IsChecked }).Id -join ',' -eq 'PrimaryPC') 'Startup checks only the first menu item'
 $themeButton = $ui.Window.FindName('ThemeButton')
 $themeButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
@@ -415,6 +416,16 @@ $bitLockerRequirements = Get-EntraRequirements $bitLockerPage $bitLockerMapping.
 Assert-EntraTest ($bitLockerMapping.Parameters.GroupNameOrId -eq 'Device Group' -and 'Group.Read.All' -in $bitLockerRequirements.Scopes -and 'GroupMember.Read.All' -in $bitLockerRequirements.Scopes -and 'Device.Read.All' -in $bitLockerRequirements.Scopes) 'BitLocker group lookup adds only the required delegated group/device scopes'
 $bitLockerPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
 Assert-EntraTest ($bitLockerPage.Controls.Source.SelectedItem -eq 'Choose a source' -and $bitLockerPage.Fields.GroupNameOrId.Visibility -eq 'Collapsed') 'BitLocker reset restores explicit source selection'
+$exportMembersPage = $ui.Pages | Where-Object { $_.Id -eq 'ExportMembers' }
+$exportMembersPage.Controls.GroupNameOrId.Text = ''
+$exportMembersRejected = $false
+try { [void](Get-EntraInvocation $exportMembersPage) } catch { $exportMembersRejected = $_.Exception.Message -like 'Enter an Entra group*' }
+Assert-EntraTest ($exportMembersRejected -and -not $exportMembersPage.Run.IsEnabled) 'Export Group Members requires a group'
+$exportMembersPage.Controls.GroupNameOrId.Text = ' Finance '
+$exportMembersPage.Controls.IncludeNested.IsChecked = $true
+$exportMembersMapping = Get-EntraInvocation $exportMembersPage
+$exportMembersRequirements = Get-EntraRequirements $exportMembersPage $exportMembersMapping.Parameters
+Assert-EntraTest ($exportMembersPage.Run.IsEnabled -and $exportMembersMapping.Parameters.GroupNameOrId -eq 'Finance' -and $exportMembersMapping.Parameters.IncludeNested -and 'GroupMember.Read.All' -in $exportMembersRequirements.Scopes -and 'Group.Read.All' -in $exportMembersRequirements.Scopes) 'Export Group Members trims the group, passes nested option and requests group read scopes'
 $attributeChecks = $lastPage.Controls.ExtensionAttributeNumbers.Children
 $attributeState = $lastPage.Controls.ExtensionAttributeNumbers.Tag
 Assert-EntraTest ($attributeChecks.Count -eq 15 -and ($attributeChecks.Content -join ',') -eq ((1..15 | ForEach-Object { "extensionAttribute$_" }) -join ',') -and -not $mapping.Parameters.ContainsKey('ExtensionAttributeNumbers')) 'All 15 optional attribute checkboxes start unselected and omit the parameter'
