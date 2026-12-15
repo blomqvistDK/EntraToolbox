@@ -1,6 +1,6 @@
 # Entra Toolbox
 
-The existing seven-page GUI is backed by standalone, parameter-driven feature scripts. Keep the whole `EntraToolbox` folder together when moving or copying it. Internal feature and worker paths resolve relative to the launcher, not the current working directory.
+The GUI is backed by standalone, parameter-driven feature scripts. Keep the whole `EntraToolbox` folder together when moving or copying it. Internal feature and worker paths resolve relative to the launcher, not the current working directory.
 
 The toolbox window has its own icon and can be pinned from its taskbar button. A pinned item uses the current PowerShell executable (or the matching edition when hosted elsewhere), `-NoProfile`, and default toolbox settings; tenant and other command-line arguments are not retained. Script execution must be allowed by the applicable PowerShell execution policy. If the toolbox folder is moved, unpin and pin it again. Keep `EntraToolbox.ico` and `Shared\Set-ToolboxTaskbar.ps1` with the launcher. The separate PowerShell console retains its own icon.
 
@@ -16,6 +16,8 @@ EntraToolbox/
 |   |-- Get-PrimaryPCFromEntraUsers/Get-PrimaryPCFromEntraUsers.ps1
 |   |-- Get-DevicesLastUser.ps1
 |   |-- Get-IntuneBitLockerKeyPresence.ps1
+|   |-- Import-HardwareOathTokens.ps1
+|   |-- Manage-HardwareOathTokens.ps1
 |   |-- ExtensionAttributes/Set-ExtensionAttribute.ps1
 |   `-- Invoke-EntraDeviceCleanup.ps1
 |-- Shared/Invoke-EntraToolboxOperation.ps1
@@ -92,6 +94,7 @@ The GUI's left menu groups features under section headings in this order, and op
 | Groups | Create Security Groups | [Create-EntraSecurityGroupsFromCsv.ps1](Features/Create-AADGroups/Create-EntraSecurityGroupsFromCsv.ps1) | Creates/reuses groups and adds optional nested memberships |
 | Users | User Extension Attributes | [Set-ExtensionAttribute.ps1](Features/ExtensionAttributes/Set-ExtensionAttribute.ps1) | Sets/clears extension attributes; supports WhatIf |
 | Users | User Authentication Methods | [Get-UserAuthMethodReport.ps1](Features/Get-UserAuthMethodReport.ps1) | Read-only MFA registration and method report; optional Log Analytics registration events and second-factor sign-in history |
+| Users | OATH Tokens | [Import-HardwareOathTokens.ps1](Features/Import-HardwareOathTokens.ps1), [Manage-HardwareOathTokens.ps1](Features/Manage-HardwareOathTokens.ps1) | Upload, list, assign, and delete hardware tokens using Microsoft Graph beta |
 | Devices | Device Cleanup | [Invoke-EntraDeviceCleanup.ps1](Features/Invoke-EntraDeviceCleanup.ps1) | Inspects devices from a CSV, an Entra stale-device lookup or typed names, then disables or deletes selected cloud-device records |
 | Devices | BitLocker Key Presence | [Get-IntuneBitLockerKeyPresence.ps1](Features/Get-IntuneBitLockerKeyPresence.ps1) | Read-only presence and newest key creation-date lookup for Intune-managed Windows devices |
 
@@ -99,9 +102,35 @@ The GUI's left menu groups features under section headings in this order, and op
 
 ## Standalone Examples
 
-Supply the required inputs to avoid interactive file selection. All seven features support `-PassThru` for structured results and `-SkipGraphConnect` to require an existing session with the necessary scopes. These switches do not grant permissions or make a write operation read-only. Where supported, `-NonInteractive` disables optional console prompts. Authentication may still be interactive without `-SkipGraphConnect`.
+Supply the required inputs to avoid interactive file selection. Feature scripts support `-PassThru` for structured results and `-SkipGraphConnect` to require an existing session with the necessary scopes. These switches do not grant permissions or make a write operation read-only. Where supported, `-NonInteractive` disables optional console prompts. Authentication may still be interactive without `-SkipGraphConnect`.
 
 Use `Get-Help` on a feature script for its complete parameters and CSV schema. Input paths and explicit output destinations remain caller-supplied; omitted output paths retain their existing defaults, including working-directory-based CSV exports.
+
+### Upload Hardware OATH Tokens
+
+Choose **OATH Tokens** in the Users menu and open the **Upload** tab. The **Manage** tab contains inventory, assignment, and deletion. Upload opens initially; the last selected tab is remembered when navigating away and back. Each tab keeps its own inputs, results, and activity. Tab switching is disabled while an operation is running.
+
+Select a UTF-8 CSV file. The first row must contain `SerialNumber` and `SecretKey` headers; `Manufacturer`, `Model`, `Interval` (or `TimeIntervalInSeconds`), and `HashFunction` are optional. Comma or semicolon delimiters are detected from the header. Preserve leading zeroes in serial numbers when preparing the CSV.
+
+Enter manufacturer and model and select interval (30 or 60 seconds) and hash (`hmacsha1` or `hmacsha256`) for values missing from the file. Nonblank file values take precedence. Choose the settings that match the physical tokens; incorrect settings can prevent authentication. Click **Preview tokens**, correct any invalid or duplicate rows, and preview again. Select tokens using the checkboxes; the **Include** header checkbox selects or deselects only the rows currently visible in the filtered preview, leaving hidden selections unchanged. Sign in, and click **Upload selected**. The confirmed tenant and selected count are shown before changes. A changed file or settings require a fresh preview.
+
+The feature creates unassigned tokens; it does not assign or activate them. It sends one request per token, continues after individual failures, and reports uncertain outcomes separately. No automatic request retry is used; check the tenant inventory before retrying an uncertain outcome. Stopping an upload can leave partial changes. The input file contains secrets: protect it appropriately. Secrets are sent to Microsoft Graph but are not included in preview, result exports or activity logs.
+
+This feature requires delegated `Policy.ReadWrite.AuthenticationMethod`, consent, and an appropriate Entra role such as Authentication Policy Administrator. The hardware OATH API uses Microsoft Graph **beta**, which Microsoft states is subject to change and not supported for production applications. See [Microsoft's OATH guidance](https://learn.microsoft.com/en-us/entra/identity/authentication/how-to-mfa-manage-oath-tokens) and [Graph create-token API](https://learn.microsoft.com/en-us/graph/api/authenticationmethoddevice-post-hardwareoathdevices?view=graph-rest-beta).
+
+### Manage Hardware OATH Tokens
+
+Click **Load tokens** to list available, assigned, and activated hardware tokens returned by the Graph inventory API. Legacy tokens may not appear in Graph inventory lookups; see Microsoft's [legacy-token troubleshooting](https://learn.microsoft.com/en-us/entra/identity/authentication/how-to-mfa-manage-oath-tokens#user-has-two-tokens-with-the-same-serial-number). Select one available, unassigned token, enter the user's principal name, and click **Assign selected**. Confirm the token, user, and tenant before assigning. Reload the inventory before each subsequent assignment; if the outcome is uncertain, check the inventory before retrying.
+
+To permanently remove a token from the tenant, select an available, unassigned token and click **Delete selected**. Confirm its serial number and tenant. Microsoft Graph requires assigned tokens to be unassigned first; this feature does not unassign them. Reload the inventory before another token change, and check the inventory before retrying an uncertain deletion.
+
+Assignment does not activate the token. The user must sign in to [Security info](https://mysignins.microsoft.com/security-info), choose **Add sign-in method** > **Hardware token**, and provide the serial number and current code from the physical token. The hardware OATH authentication policy must permit the user.
+
+Listing requires delegated `Policy.Read.All` and a supported role such as Global Reader or Authentication Policy Administrator. Assignment also requires delegated `UserAuthenticationMethod.ReadWrite.All` and an appropriate role such as Authentication Administrator or Privileged Authentication Administrator; role restrictions for privileged users apply. Both operations use Microsoft Graph **beta**, and the documented APIs are available only in the global service. See the [list](https://learn.microsoft.com/en-us/graph/api/authenticationmethoddevice-list-hardwareoathdevices?view=graph-rest-beta) and [assignment](https://learn.microsoft.com/en-us/graph/api/authentication-post-hardwareoathmethods?view=graph-rest-beta) documentation.
+
+Deletion also requires delegated `Policy.ReadWrite.AuthenticationMethod` and an appropriate role such as Authentication Policy Administrator. See the [delete-token API](https://learn.microsoft.com/en-us/graph/api/authenticationmethoddevice-delete-hardwareoathdevices?view=graph-rest-beta).
+
+Hardware OATH requests require a healthy global Graph session. If the toolbox reports that the session needs reconnecting, sign out and sign in again.
 
 ### BitLocker Key Presence
 
@@ -145,12 +174,14 @@ This command performs writes. It does not offer a WhatIf preview. The input is a
 
 Also accepts `-GroupId` and `-CsvPath`. The **User source** / input CSV selects users using `UserPrincipalName`; the separate **Entra import CSV output** contains unique discovered **device object IDs**, retaining the existing bulk-import header. GUI results and **Export results** retain the per-user/device report columns.
 
-The GUI's **Device discovery** selects:
+The GUI's **Device selection** offers:
 
-- **Entra owned/registered devices** (default): existing **Latest** active Intune-managed Windows PC or **All** associated Windows devices, including unmanaged devices. Optional `-SignInFallback` still returns one device only when no associated device qualifies; its existing event-counting behavior is unchanged.
-- **Sign-in logs only** (`-DeviceSource SignInLogs`): ignores owned/registered relationships and counts only successful **Windows Sign In** application events with a device ID, within **Sign-in lookback days** (`-SignInDays`, default 30; allowed 1-365).
-  - **Most logged-on PCs** (`-DeviceMode Most`, default for this source) returns every eligible Windows PC tied for the highest event count.
-  - **All logged-on PCs** (`-DeviceMode All`) returns each eligible Windows PC once per user, ordered by count descending, then newest successful sign-in, then device ID. Tied Most results use the same ordering.
+- **Latest associated Intune-managed PC** (default; `-DeviceSource Entra -DeviceMode Latest`): the most recently active associated Intune-managed Windows PC.
+- **All associated Windows PCs** (`-DeviceSource Entra -DeviceMode All`): all associated Windows devices, including unmanaged devices.
+- **Most-used PCs (sign-in logs)** (`-DeviceSource SignInLogs -DeviceMode Most`): every eligible Windows PC tied for the highest successful Windows Sign In event count.
+- **All PCs (sign-in logs)** (`-DeviceSource SignInLogs -DeviceMode All`): every eligible Windows PC once per user, ordered by count descending, then newest successful sign-in, then device ID. Tied Most results use the same ordering.
+
+The sign-in choices ignore owned/registered relationships and count successful **Windows Sign In** application events with a device ID within **Sign-in lookback days** (`-SignInDays`, default 30; allowed 1-365). For either associated choice, **Check sign-ins if no associated PC qualifies** (`-SignInFallback`) optionally returns one eligible PC only when no associated device qualifies. Unlike sign-in choices, this fallback also counts failed events; it is hidden and cleared for sign-in choices.
 
 Sign-in-only discovery resolves device registration IDs from logs against Entra for Windows validation, names and exportable object IDs. Missing/ambiguous devices and lookup failures are reported as warnings and skipped. The optional **Only devices in Intune** filter (`-OnlyIntuneDevices`) applies before selecting winners and requires `DeviceManagementManagedDevices.Read.All`. Without that filter, sign-in-only discovery can include unmanaged Windows PCs. Query failures and empty results never fall back to device ownership or console prompts.
 
@@ -258,6 +289,10 @@ Cleanup retains its verification rules, hybrid-device restrictions, and cloud-de
 ```powershell
 pwsh.exe -NoProfile -STA -File .\Tests\Test-EntraToolbox.ps1
 powershell.exe -NoProfile -STA -File .\Tests\Test-EntraToolbox.ps1
+pwsh.exe -NoProfile -STA -File .\Tests\Test-HardwareOathTokens.ps1
+powershell.exe -NoProfile -STA -File .\Tests\Test-HardwareOathTokens.ps1
+pwsh.exe -NoProfile -STA -File .\Tests\Test-ManageHardwareOathTokens.ps1
+powershell.exe -NoProfile -STA -File .\Tests\Test-ManageHardwareOathTokens.ps1
 ```
 
 The suite uses mocked Graph commands, checks CLI results and CSV formats, exercises cleanup safeguards and background-worker behavior, and validates GUI layout/theme. It also copies the package to a temporary path containing spaces, launches it from another working directory, and checks an explicit `-ScriptsRoot` override. Test windows close automatically and temporary data is removed. No live tenant operations are performed.

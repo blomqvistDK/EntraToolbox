@@ -26,6 +26,8 @@
             Features\Get-DevicesLastUser.ps1
             Features\Get-UserAuthMethodReport.ps1
             Features\Get-IntuneBitLockerKeyPresence.ps1
+            Features\Import-HardwareOathTokens.ps1
+            Features\Manage-HardwareOathTokens.ps1
             Features\Invoke-EntraDeviceCleanup.ps1
             Features\ExtensionAttributes\Set-ExtensionAttribute.ps1
             Shared\Invoke-EntraToolboxOperation.ps1
@@ -173,6 +175,32 @@ $script:CloseRequested = $false
    </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style TargetType="TabControl"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabControl"><ContentPresenter ContentSource="SelectedContent"/></ControlTemplate></Setter.Value></Setter></Style>
+  <Style x:Key="FeatureTabs" TargetType="TabControl">
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabControl">
+    <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+     <Grid Margin="0,0,0,10">
+      <TabPanel x:Name="Headers" IsItemsHost="True"/>
+      <Border x:Name="LockOverlay" Background="Transparent" Visibility="Collapsed"/>
+     </Grid>
+     <ContentPresenter Grid.Row="1" ContentSource="SelectedContent"/>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="Tag" Value="Busy"><Setter TargetName="LockOverlay" Property="Visibility" Value="Visible"/><Setter TargetName="Headers" Property="Opacity" Value="0.55"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="FeatureTabItem" TargetType="TabItem">
+   <Setter Property="Foreground" Value="{DynamicResource SubTextBrush}"/><Setter Property="Padding" Value="14,7"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem">
+    <Border x:Name="TabBorder" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush2}" BorderThickness="1" Padding="{TemplateBinding Padding}">
+     <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsSelected" Value="True"><Setter TargetName="TabBorder" Property="Background" Value="{DynamicResource SelectionBrush}"/><Setter TargetName="TabBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="TabBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
   <Style TargetType="DataGrid">
    <Setter Property="Background" Value="{DynamicResource InputBgBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
    <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush2}"/><Setter Property="RowBackground" Value="{DynamicResource InputBgBrush}"/>
@@ -378,7 +406,7 @@ function Add-EntraField {
             $fieldInfo = $sender.Tag
             if ($fieldInfo.Kind -eq 'Save') { $dialog = [Microsoft.Win32.SaveFileDialog]::new(); $dialog.OverwritePrompt = $true; $dialog.DefaultExt = '.csv' }
             else { $dialog = [Microsoft.Win32.OpenFileDialog]::new() }
-            $dialog.Filter = if ($fieldInfo.Key -eq 'MemberFile') { 'Text files (*.txt)|*.txt|All files (*.*)|*.*' } else { 'CSV files (*.csv)|*.csv|All files (*.*)|*.*' }
+            $dialog.Filter = if ($fieldInfo.Key -eq 'MemberFile') { 'Text files (*.txt)|*.txt|All files (*.*)|*.*' } elseif ($fieldInfo.Key -eq 'TokenFile') { 'CSV files (*.csv)|*.csv' } else { 'CSV files (*.csv)|*.csv|All files (*.*)|*.*' }
             $dialog.Title = $fieldInfo.Label
             if ($dialog.ShowDialog($script:Window)) { $fieldInfo.Input.Text = $dialog.FileName }
         })
@@ -517,7 +545,42 @@ function Export-EntraResults {
     # -NoTypeInformation is required on Windows PowerShell 5.1 but obsolete (warns) on PowerShell 7.
     $exportOptions = @{ Encoding = $script:Utf8BomEncoding }
     if ($PSVersionTable.PSVersion.Major -lt 6) { $exportOptions.NoTypeInformation = $true }
-    $Page.Results | Export-Csv -LiteralPath $Path @exportOptions -ErrorAction Stop
+    if ($Page.Id -eq 'Oath') { $Page.Results | Select-Object -Property * -ExcludeProperty Fingerprint | Export-Csv -LiteralPath $Path @exportOptions -ErrorAction Stop }
+    else { $Page.Results | Export-Csv -LiteralPath $Path @exportOptions -ErrorAction Stop }
+}
+
+function Get-EntraOathPreviewArguments {
+    param($Page)
+    $path = $Page.Controls.TokenFile.Text.Trim()
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw 'Choose an existing CSV file.' }
+    $extension = [IO.Path]::GetExtension($path).ToLowerInvariant()
+    if ($extension -ne '.csv') { throw 'Choose a CSV file.' }
+    return @{
+        Action='Preview'; InputPath=$path
+        Manufacturer=$Page.Controls.Manufacturer.Text.Trim(); Model=$Page.Controls.Model.Text.Trim()
+        Interval=$(if ($Page.Controls.Interval.SelectedItem -in @('30','60')) { [string]$Page.Controls.Interval.SelectedItem } else { '' })
+        HashFunction=$(if ($Page.Controls.HashFunction.SelectedItem -in @('hmacsha1','hmacsha256')) { [string]$Page.Controls.HashFunction.SelectedItem } else { '' })
+    }
+}
+
+function Clear-EntraOathPreview {
+    param($Page)
+    $Page.OathPreviewReady = $false
+    $Page.OathArguments = $null
+    $Page.Results.Clear()
+    Update-EntraResults $Page
+    Update-EntraRunAvailability $Page
+}
+
+function Get-PrimaryPCSelection {
+    param([string]$Selection)
+    switch ($Selection) {
+        'Latest associated Intune-managed PC' { return @{ DeviceSource='Entra'; DeviceMode='Latest' } }
+        'All associated Windows PCs' { return @{ DeviceSource='Entra'; DeviceMode='All' } }
+        'Most-used PCs (sign-in logs)' { return @{ DeviceSource='SignInLogs'; DeviceMode='Most' } }
+        'All PCs (sign-in logs)' { return @{ DeviceSource='SignInLogs'; DeviceMode='All' } }
+        default { throw 'Choose a device selection.' }
+    }
 }
 
 function Update-EntraForm {
@@ -534,14 +597,7 @@ function Update-EntraForm {
             foreach ($source in $sourceFields.Keys) {
                 $Page.Fields[$sourceFields[$source]].Visibility = if ($controls.Source.SelectedItem -eq $source) { 'Visible' } else { 'Collapsed' }
             }
-            $signInOnly = $controls.DeviceSource.SelectedItem -eq 'Sign-in logs only'
-            $deviceModes = if ($signInOnly) { @('Most logged-on PCs','All logged-on PCs') } else { @('Latest','All') }
-            if ($controls.DeviceMode.Items[0] -ne $deviceModes[0]) {
-                $allDevices = $controls.DeviceMode.SelectedItem -in @('All','All logged-on PCs')
-                $controls.DeviceMode.Items.Clear()
-                foreach ($mode in $deviceModes) { [void]$controls.DeviceMode.Items.Add($mode) }
-                $controls.DeviceMode.SelectedIndex = if ($allDevices) { 1 } else { 0 }
-            }
+            $signInOnly = (Get-PrimaryPCSelection $controls.DeviceMode.SelectedItem).DeviceSource -eq 'SignInLogs'
             $Page.Fields.SignInFallback.Visibility = if ($signInOnly) { 'Collapsed' } else { 'Visible' }
             if ($signInOnly) { $controls.SignInFallback.IsChecked = $false }
             $controls.SignInDays.IsEnabled = $signInOnly -or [bool]$controls.SignInFallback.IsChecked
@@ -586,6 +642,27 @@ function Get-EntraInvocation {
     $summary = ''
     $preview = $false
     switch ($Page.Id) {
+        'OathInventory' {
+            $parameters.Action = 'List'
+        }
+        'Oath' {
+            [void]$Page.Table.CommitEdit([Windows.Controls.DataGridEditingUnit]::Cell, $true)
+            [void]$Page.Table.CommitEdit([Windows.Controls.DataGridEditingUnit]::Row, $true)
+            if (-not $Page.OathPreviewReady -or -not $Page.OathArguments -or -not $Page.Results.Count -or
+                @($Page.Results | Where-Object { $_.Status -ne 'Ready' }).Count) { throw 'Preview a valid file before uploading.' }
+            $selected = @($Page.Results | Where-Object Include)
+            if (-not $selected.Count) { throw 'Select at least one token to upload.' }
+            if (-not $script:ConnectedTenant) { throw 'Sign in to the target tenant before uploading.' }
+            $parameters = $Page.OathArguments.Clone()
+            $parameters.Action = 'Upload'
+            $parameters.ExpectedFingerprint = $Page.Results[0].Fingerprint
+            $parameters.SelectedRows = [int[]]@($selected | ForEach-Object Row)
+            $parameters.ExpectedTenantId = $script:ConnectedTenant
+            $parameters.SkipGraphConnect = $true
+            $parameters.PassThru = $true
+            $parameters.Confirm = $false
+            $summary = "Upload $($selected.Count) unassigned hardware OATH token(s)?"
+        }
         'DeviceCleanup' {
             $parameters.Action = 'Inspect'
             if ($controls.FullVerification.IsChecked) { $parameters.FullVerification = $true }
@@ -663,18 +740,9 @@ function Get-EntraInvocation {
                 default { throw 'Choose a group name, group ID, user CSV, or user UPNs.' }
             }
             $parameters.NonInteractive = $true
-            $parameters.DeviceSource = switch ($controls.DeviceSource.SelectedItem) {
-                'Entra owned/registered devices' { 'Entra' }
-                'Sign-in logs only' { 'SignInLogs' }
-                default { throw 'Choose Entra devices or sign-in logs only.' }
-            }
-            $parameters.DeviceMode = switch ($controls.DeviceMode.SelectedItem) {
-                'Latest' { 'Latest' }
-                'All' { 'All' }
-                'Most logged-on PCs' { 'Most' }
-                'All logged-on PCs' { 'All' }
-                default { throw 'Choose a device selection.' }
-            }
+            $selection = Get-PrimaryPCSelection $controls.DeviceMode.SelectedItem
+            $parameters.DeviceSource = $selection.DeviceSource
+            $parameters.DeviceMode = $selection.DeviceMode
             $parameters.OnlyIntuneDevices = [bool]$controls.OnlyIntuneDevices.IsChecked
             $parameters.Verbose = [bool]$controls.Verbose.IsChecked
             $parameters.SignInFallback = $parameters.DeviceSource -eq 'Entra' -and [bool]$controls.SignInFallback.IsChecked
@@ -774,6 +842,12 @@ function Get-EntraRequirements {
     param($Page, [hashtable]$Parameters)
     $modules = @('Microsoft.Graph.Authentication') + $Page.Modules
     $scopes = @($Page.Scopes)
+    if ($Page.Id -eq 'OathInventory' -and $Parameters['Action'] -eq 'Assign') {
+        $scopes += 'UserAuthenticationMethod.ReadWrite.All'
+    }
+    if ($Page.Id -eq 'OathInventory' -and $Parameters['Action'] -eq 'Delete') {
+        $scopes += 'Policy.ReadWrite.AuthenticationMethod'
+    }
     if ($Page.Id -eq 'DeviceCleanup') {
         $cleanupCsvPath = [string]$Parameters['CsvPath']
         if (-not $cleanupCsvPath -and $Parameters.Count -eq 0 -and $Page.Controls.Source.SelectedItem -eq 'CSV file') {
@@ -803,7 +877,7 @@ function Get-EntraRequirements {
         if ($Parameters.MemberType -eq 'Devices') { $modules += 'Microsoft.Graph.Identity.DirectoryManagement' }
     }
     if ($Page.Id -eq 'PrimaryPC' -and ($Parameters['SignInFallback'] -or $Parameters['DeviceSource'] -eq 'SignInLogs' -or
-        ($Parameters.Count -eq 0 -and ($Page.Controls.SignInFallback.IsChecked -or $Page.Controls.DeviceSource.SelectedItem -eq 'Sign-in logs only')))) {
+        ($Parameters.Count -eq 0 -and ($Page.Controls.SignInFallback.IsChecked -or (Get-PrimaryPCSelection $Page.Controls.DeviceMode.SelectedItem).DeviceSource -eq 'SignInLogs')))) {
         $modules += 'Microsoft.Graph.Reports'; $scopes += 'AuditLog.Read.All'
     }
     if ($Page.Id -eq 'PrimaryPC' -and ($Parameters['OnlyIntuneDevices'] -or ($Parameters.Count -eq 0 -and $Page.Controls.OnlyIntuneDevices.IsChecked))) { $scopes += 'DeviceManagementManagedDevices.Read.All' }
@@ -817,6 +891,10 @@ function Get-EntraRequirements {
 
 function Update-EntraResults {
     param($Page)
+    if ($Page.Id -eq 'Oath' -and $Page.ContainsKey('OathSelectAll')) {
+        [void]$Page.Table.CommitEdit([Windows.Controls.DataGridEditingUnit]::Cell, $true)
+        [void]$Page.Table.CommitEdit([Windows.Controls.DataGridEditingUnit]::Row, $true)
+    }
     $term = $Page.Filter.Text.Trim()
     if ($Page.Id -eq 'DeviceCleanup') {
         try {
@@ -836,6 +914,65 @@ function Update-EntraResults {
     $Page.Table.ItemsSource = $visible
     $Page.Count.Text = "$($visible.Count) shown / $($Page.Results.Count) results"
     $Page.Export.IsEnabled = $Page.Results.Count -gt 0
+    if ($Page.Id -eq 'Oath') { Update-EntraOathSelection $Page }
+}
+
+function Update-EntraOathSelection {
+    param($Page)
+    if (-not $Page.ContainsKey('OathSelectAll')) { return }
+    $visible = @($Page.Table.ItemsSource | Where-Object { $_.PSObject.Properties['Include'] })
+    $selected = @($visible | Where-Object Include)
+    $Page.OathSelectionMixed = $selected.Count -gt 0 -and $selected.Count -lt $visible.Count
+    $Page.OathSelectAll.IsEnabled = $Page.Table.IsEnabled -and $Page.Table.Columns[0].Visibility -eq 'Visible' -and $visible.Count -gt 0
+    $Page.OathSelectAll.IsChecked = if ($Page.OathSelectionMixed) { $null } else { $selected.Count -gt 0 }
+}
+
+function Update-EntraOathInventorySelection {
+    param($Page)
+    if (-not $Page.ContainsKey('AssignToken')) { return }
+    $row = $Page.Table.SelectedItem
+    $user = $Page.Controls.TargetUser.Text.Trim()
+    $Page.AssignToken.IsEnabled = $Page.Table.IsEnabled -and $Page.Form.IsEnabled -and $Page.Available -and
+        $script:ConnectedTenant -and $Page.InventoryTenant -eq $script:ConnectedTenant -and
+        $row -and $row.Status -eq 'available' -and -not $row.IsAssigned -and
+        $user -match '^[^@\s/\\]+@[^@\s/\\]+$'
+    $Page.DeleteToken.IsEnabled = $Page.Table.IsEnabled -and $Page.Form.IsEnabled -and $Page.Available -and
+        $script:ConnectedTenant -and $Page.InventoryTenant -eq $script:ConnectedTenant -and
+        $row -and $row.Status -eq 'available' -and -not $row.IsAssigned
+}
+
+function Get-EntraOathInventoryDeletion {
+    param($Page)
+    $row = $Page.Table.SelectedItem
+    if (-not $script:ConnectedTenant -or $Page.InventoryTenant -ne $script:ConnectedTenant) {
+        throw 'Load the inventory in the connected tenant before deleting a token.'
+    }
+    if (-not $row -or -not $Page.Results.Contains($row) -or $row.Status -ne 'available' -or $row.IsAssigned) {
+        throw 'Select one available, unassigned token. Assigned tokens must be unassigned first.'
+    }
+    return @{
+        Parameters=@{ Action='Delete'; TokenId=$row.TokenId; ExpectedSerialNumber=$row.SerialNumber; ExpectedTenantId=$script:ConnectedTenant; SkipGraphConnect=$true; PassThru=$true; Confirm=$false }
+        Summary="Permanently delete unassigned token $($row.SerialNumber) from the tenant? This cannot be undone."
+        Preview=$false
+    }
+}
+
+function Get-EntraOathInventoryAssignment {
+    param($Page)
+    $row = $Page.Table.SelectedItem
+    $user = $Page.Controls.TargetUser.Text.Trim()
+    if (-not $script:ConnectedTenant -or $Page.InventoryTenant -ne $script:ConnectedTenant) {
+        throw 'Load the inventory in the connected tenant before assigning a token.'
+    }
+    if (-not $row -or -not $Page.Results.Contains($row) -or $row.Status -ne 'available' -or $row.IsAssigned) {
+        throw 'Select one available, unassigned token.'
+    }
+    if ($user -notmatch '^[^@\s/\\]+@[^@\s/\\]+$') { throw 'Enter a valid user principal name.' }
+    return @{
+        Parameters=@{ Action='Assign'; TokenId=$row.TokenId; ExpectedSerialNumber=$row.SerialNumber; UserPrincipalName=$user; ExpectedTenantId=$script:ConnectedTenant; SkipGraphConnect=$true; PassThru=$true; Confirm=$false }
+        Summary="Assign token $($row.SerialNumber) to ${user}? The user must activate it before sign-in."
+        Preview=$false
+    }
 }
 
 function Select-EntraCleanupRows {
@@ -947,7 +1084,10 @@ function Update-EntraLayout {
 function Update-EntraRunAvailability {
     param($Page, [bool]$Busy = [bool]$script:Job)
     $hasInput = $true
-    if ($Page.Id -eq 'PrimaryPC') {
+    if ($Page.Id -eq 'Oath') {
+        $hasInput = [bool]$Page.OathPreviewReady
+        if ($Page.ContainsKey('PreviewTokens')) { $Page.PreviewTokens.IsEnabled = -not $Busy -and $Page.Form.IsEnabled -and $Page.Available }
+    } elseif ($Page.Id -eq 'PrimaryPC') {
         $sourceFields = @{ 'Group name'='GroupName'; 'Group ID'='GroupId'; 'User CSV'='CsvPath'; 'User UPNs'='UserPrincipalName' }
         $selectedField = $sourceFields[[string]$Page.Controls.Source.SelectedItem]
         $hasInput = $selectedField -and -not [string]::IsNullOrWhiteSpace($Page.Controls[$selectedField].Text)
@@ -967,6 +1107,7 @@ function Update-EntraRunAvailability {
 
 function Set-EntraBusy {
     param([bool]$Busy)
+    $script:OathGroup.Tabs.Tag = if ($Busy) { 'Busy' } else { 'Ready' }
     foreach ($page in $script:Pages) {
         $page.Form.IsEnabled = -not $Busy
         Update-EntraRunAvailability -Page $page -Busy $Busy
@@ -976,6 +1117,14 @@ function Set-EntraBusy {
             $page.Filter.IsEnabled = -not $Busy
             $page.Table.IsEnabled = -not $Busy
             Update-EntraCleanupSelection $page
+        } elseif ($page.Id -eq 'Oath') {
+            $page.Filter.IsEnabled = -not $Busy
+            $page.Table.IsEnabled = -not $Busy
+            Update-EntraOathSelection $page
+        } elseif ($page.Id -eq 'OathInventory') {
+            $page.Filter.IsEnabled = -not $Busy
+            $page.Table.IsEnabled = -not $Busy
+            Update-EntraOathInventorySelection $page
         }
     }
     $script:Window.FindName('ConnectButton').IsEnabled = -not $Busy
@@ -1002,10 +1151,13 @@ function Set-EntraConnectionState {
     $statusLight.SetResourceReference([Windows.Shapes.Shape]::FillProperty, $(if ($Connected) { 'SuccessBrush' } else { 'ErrorBrush' }))
     $statusLight.ToolTip = $connectionText.ToolTip
     $script:Window.FindName('DisconnectButton').IsEnabled = -not $script:Job -and [bool]$script:ConnectedTenant
+    foreach ($page in $script:Pages) {
+        if ($page.Id -eq 'OathInventory') { Update-EntraOathInventorySelection $page }
+    }
 }
 
 function Initialize-EntraConnection {
-    $page = $script:Pages[$script:PagesHost.SelectedIndex]
+    $page = Get-EntraCurrentPage
     try {
         Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
         $context = Get-MgContext -ErrorAction Stop
@@ -1031,22 +1183,26 @@ function Start-EntraOperation {
     if ($script:Job) { return }
     try {
         $invocation = @{ Parameters=@{}; Summary=''; Preview=$false }
-        if ($Kind -eq 'Run') {
-            if ($PreparedInvocation -and $Page.Id -eq 'DeviceCleanup') { $invocation = $PreparedInvocation }
+        if ($Kind -eq 'OathPreview' -and $Page.Id -eq 'Oath' -and $PreparedInvocation) {
+            $invocation = $PreparedInvocation
+        } elseif ($Kind -eq 'Run') {
+            if ($PreparedInvocation -and $Page.Id -in @('DeviceCleanup','OathInventory')) { $invocation = $PreparedInvocation }
             else { $invocation = Get-EntraInvocation $Page }
         }
         else {
             if ($Page.Id -eq 'Members') { $invocation.Parameters.MemberType = [string]$Page.Controls.MemberType.SelectedItem }
             if ($Page.Id -eq 'PrimaryPC') {
-                $invocation.Parameters.DeviceSource = if ($Page.Controls.DeviceSource.SelectedItem -eq 'Sign-in logs only') { 'SignInLogs' } else { 'Entra' }
+                $invocation.Parameters.DeviceSource = (Get-PrimaryPCSelection $Page.Controls.DeviceMode.SelectedItem).DeviceSource
                 $invocation.Parameters.SignInFallback = [bool]$Page.Controls.SignInFallback.IsChecked
                 $invocation.Parameters.OnlyIntuneDevices = [bool]$Page.Controls.OnlyIntuneDevices.IsChecked
             }
         }
         $requirements = Get-EntraRequirements -Page $Page -Parameters $invocation.Parameters
         if ($Kind -eq 'Disconnect') { $requirements = @{ Modules=@('Microsoft.Graph.Authentication'); Scopes=@() } }
-        foreach ($module in $requirements.Modules) {
-            if (-not (Get-Module -ListAvailable -Name $module)) { throw "Missing module. Run: Install-Module $module -Scope CurrentUser" }
+        if ($Kind -ne 'OathPreview') {
+            foreach ($module in $requirements.Modules) {
+                if (-not (Get-Module -ListAvailable -Name $module)) { throw "Missing module. Run: Install-Module $module -Scope CurrentUser" }
+            }
         }
         if ($Kind -eq 'Run') {
             if (-not (Test-Path -LiteralPath $Page.Path -PathType Leaf)) { throw "Script not found: $($Page.Path)" }
@@ -1071,15 +1227,16 @@ function Start-EntraOperation {
         $queue = [Collections.Concurrent.ConcurrentQueue[object]]::new()
         $state = [hashtable]::Synchronized(@{ Fatal=''; Account=''; Tenant=''; Connected=$null })
         [void]$powershell.AddScript($script:WorkerSource).AddArgument($Page.Path).AddArgument($invocation.Parameters).AddArgument($requirements.Modules).AddArgument($requirements.Scopes).AddArgument($Kind).AddArgument($script:ConnectedTenant).AddArgument($script:RequestedTenant).AddArgument($queue).AddArgument($state)
-        if ($Kind -eq 'Run' -and $invocation.Parameters['Action'] -notin @('Delete','Disable')) {
+        if (($Kind -eq 'Run' -and $invocation.Parameters['Action'] -notin @('Delete','Disable','Assign')) -or $Kind -eq 'OathPreview') {
             $Page.Results.Clear(); $Page.Filter.Text = ''; $Page.LastOutput = $null
             $Page.OpenOutput.IsEnabled = $false
             Update-EntraResults $Page
         }
+        if ($Kind -eq 'Run' -and $Page.Id -eq 'OathInventory') { $Page.InventoryTenant = '' }
         $handle = $powershell.BeginInvoke()
         $script:Job = @{ PowerShell=$powershell; Handle=$handle; Queue=$queue; State=$state; Page=$Page; Kind=$Kind; Parameters=$invocation.Parameters; Index=@{ Information=0; Warning=0; Error=0; Verbose=0; Progress=0 }; Counts=@{ Processed=0; Success=0; Failed=0; Skipped=0; Preview=0; Other=0 }; ActivityEntries=[Collections.Generic.List[object]]::new(); ExecutionErrors=0; HadWarnings=$false; HadErrors=$false; Cancelled=$false; StopHandle=$null; Clock=[Diagnostics.Stopwatch]::StartNew(); LastRefresh=0; ResultsDirty=$false }
         $Page.Progress.IsIndeterminate = $true
-        $Page.Status.Text = if ($Kind -eq 'Connect') { 'Signing in...' } elseif ($Kind -eq 'Disconnect') { 'Signing out...' } else { 'Running...' }
+        $Page.Status.Text = if ($Kind -eq 'Connect') { 'Signing in...' } elseif ($Kind -eq 'Disconnect') { 'Signing out...' } elseif ($Kind -eq 'OathPreview') { 'Previewing...' } else { 'Running...' }
         Add-EntraRunSummaryEntry $script:Job 'INFO' "$Kind started."
         Write-EntraActivity $Page "$Kind started."
         Set-EntraBusy $true
@@ -1119,7 +1276,11 @@ function Receive-EntraOperation {
             $job.Counts.Processed++
             $job.Counts[(Get-EntraOutcomeCategory $result)]++
         }
-        if ($job.Page.Id -eq 'DeviceCleanup' -and $job.Parameters['Action'] -in @('Delete','Disable')) {
+        if ($job.Page.Id -eq 'OathInventory' -and $job.Parameters['Action'] -in @('Assign','Delete')) {
+            for ($index = 0; $index -lt $job.Page.Results.Count; $index++) {
+                if ($job.Page.Results[$index].TokenId -eq $result.TokenId) { $job.Page.Results[$index] = $result; break }
+            }
+        } elseif ($job.Page.Id -eq 'DeviceCleanup' -and $job.Parameters['Action'] -in @('Delete','Disable')) {
             for ($index = 0; $index -lt $job.Page.Results.Count; $index++) {
                 if ($job.Page.Results[$index].ObjectId -eq $result.ObjectId) { $job.Page.Results[$index] = $result; break }
             }
@@ -1147,6 +1308,8 @@ function Receive-EntraOperation {
     if ($null -ne $job.State.Connected) {
         Set-EntraConnectionState -Connected $job.State.Connected -Account $job.State.Account -Tenant $job.State.Tenant
     }
+    if ($job.Page.Id -eq 'Oath' -and $job.Kind -eq 'OathPreview' -and -not $job.Cancelled -and
+        ($job.Page.Results.Count -eq 0 -or @($job.Page.Results | Where-Object { $_.Status -ne 'Ready' }).Count -gt 0)) { $job.HadWarnings = $true }
     $status = if ($job.Cancelled) { 'Stopped; partial changes may remain' } elseif ($job.State.Fatal -or $job.HadErrors) { 'Finished with errors' } elseif ($job.HadWarnings) { 'Finished with warnings' } else { 'Completed' }
     $level = if ($job.State.Fatal -or $job.HadErrors) { 'ERROR' } elseif ($job.HadWarnings -or $job.Cancelled) { 'WARN' } else { 'OK' }
     $job.Page.Status.Text = $status
@@ -1163,13 +1326,32 @@ function Receive-EntraOperation {
         $summaryLevel = if ($job.Counts.Failed -or $job.ExecutionErrors -or $job.Cancelled) { 'WARN' } else { 'INFO' }
         Write-EntraActivity $job.Page $summary $summaryLevel
     }
+    if ($job.Page.Id -eq 'Oath' -and $job.Kind -eq 'OathPreview') {
+        $job.Page.OathPreviewReady = -not $job.Cancelled -and -not $job.State.Fatal -and -not $job.HadErrors -and
+            $job.Page.Results.Count -gt 0 -and @($job.Page.Results | Where-Object { $_.Status -ne 'Ready' }).Count -eq 0
+        if (-not $job.Page.OathPreviewReady -and -not $job.Cancelled) {
+            $job.Page.Status.Text = 'Preview invalid; correct the input before uploading.'
+        }
+    } elseif ($job.Page.Id -eq 'Oath' -and $job.Kind -eq 'Run') {
+        $job.Page.OathPreviewReady = $false
+        $job.Page.OathArguments = $null
+        $job.Page.Table.Columns[0].Visibility = 'Collapsed'
+    } elseif ($job.Page.Id -eq 'OathInventory' -and $job.Kind -eq 'Run') {
+        if ($job.Parameters['Action'] -eq 'List' -and -not $job.Cancelled -and -not $job.State.Fatal -and -not $job.HadErrors) {
+            $job.Page.InventoryTenant = $job.State.Tenant
+        } elseif ($job.Parameters['Action'] -eq 'Assign') {
+            Write-EntraActivity $job.Page 'Reload the inventory before another assignment. Assigned tokens require user activation.' 'INFO'
+        } elseif ($job.Parameters['Action'] -eq 'Delete') {
+            Write-EntraActivity $job.Page 'Reload the inventory before another token change.' 'INFO'
+        }
+    }
     $script:Job = $null
     Set-EntraBusy $false
     if ($script:CloseRequested) { $script:Window.Close() }
 }
 
 function Add-EntraPage {
-    param([string]$Id, [string]$Title, [string]$Description, [string]$RelativePath, [string[]]$Modules, [string[]]$Scopes,
+    param([string]$Id, [string]$Title, [string]$Description, [string]$RelativePath, [string[]]$Modules, [string[]]$Scopes, [hashtable]$Group, [string]$TabLabel,
         [Parameter(Mandatory)][ValidateSet('User-Device Affinity','Groups','Users','Devices')][string]$Section)
     $page = @{ Id=$Id; Title=$Title; Description=$Description; Path=(Join-Path $script:EntraRoot $RelativePath); Modules=$Modules; Scopes=$Scopes; Controls=@{}; Fields=@{}; Defaults=@{}; Results=[Collections.Generic.List[object]]::new(); LastOutput=$null; Available=$true }
     $page.CompactForm = $Id -in @('Members','PrimaryPC','Attributes')
@@ -1245,12 +1427,19 @@ function Add-EntraPage {
     $layout.Add_SizeChanged({ param($sender,$eventArgs) Update-EntraLayout $sender.Tag })
     $footer.Add_SizeChanged({ param($sender,$eventArgs) Update-EntraLayout $sender.Tag })
     [Windows.Controls.Grid]::SetRow($footer,4); [void]$layout.Children.Add($footer)
-    $tab = [Windows.Controls.TabItem]::new(); $tab.Content = $layout; [void]$script:PagesHost.Items.Add($tab)
-    $nav = [Windows.Controls.RadioButton]::new(); $nav.Content = $Title; $nav.GroupName = 'EntraNavigation'; $nav.Style = $script:Window.FindResource('NavItem'); $nav.Tag = $script:Pages.Count
-    $page.Navigation = $nav
-    $nav.Add_Checked({ param($sender,$eventArgs) $script:PagesHost.SelectedIndex = [int]$sender.Tag })
+    $tab = [Windows.Controls.TabItem]::new(); $tab.Content = $layout; $tab.Tag = $page
+    if ($Group) {
+        $tab.Header = $TabLabel; $tab.Style = $script:Window.FindResource('FeatureTabItem')
+        [void]$Group.Tabs.Items.Add($tab)
+        $page.Navigation = $Group.Navigation
+    } else {
+        $nav = [Windows.Controls.RadioButton]::new(); $nav.Content = $Title; $nav.GroupName = 'EntraNavigation'; $nav.Style = $script:Window.FindResource('NavItem'); $nav.Tag = $script:PagesHost.Items.Count
+        $page.Navigation = $nav
+        $nav.Add_Checked({ param($sender,$eventArgs) $script:PagesHost.SelectedIndex = [int]$sender.Tag })
+        [void]$script:NavSections[$Section].Children.Add($nav)
+        [void]$script:PagesHost.Items.Add($tab)
+    }
     $page.Section = $Section
-    [void]$script:NavSections[$Section].Children.Add($nav)
     foreach ($control in @($page.Run,$page.Filter,$page.OpenOutput,$page.Reset,$page.Export,$clear,$copy,$save)) { $control.Tag = $page }
     $page.Run.Add_Click({ param($sender,$eventArgs) Start-EntraOperation $sender.Tag })
     $page.Stop.Add_Click({ Stop-EntraOperation })
@@ -1270,7 +1459,10 @@ function Add-EntraPage {
         }
         $page.Results.Clear(); $page.Filter.Text=''; $page.LastOutput=$null; $page.OpenOutput.IsEnabled=$false; $page.Status.Text='Ready'
         if ($page.Id -eq 'DeviceCleanup') { $page.Controls.Preview.IsChecked = $true }
+        if ($page.Id -eq 'Oath') { $page.OathPreviewReady = $false; $page.OathArguments = $null }
+        if ($page.Id -eq 'OathInventory') { $page.InventoryTenant = '' }
         Update-EntraForm $page; Update-EntraResults $page
+        if ($page.Id -eq 'OathInventory') { Update-EntraOathInventorySelection $page }
     })
     $page.Export.Add_Click({
         param($sender,$eventArgs)
@@ -1329,9 +1521,8 @@ Add-EntraField $primary 'GroupName' 'Group name'
 Add-EntraField $primary 'GroupId' 'Group ID' -Tip 'Entra group object ID (GUID).'
 Add-EntraField $primary 'CsvPath' 'User CSV' 'File' -Tip 'CSV with UserPrincipalName column.'
 Add-EntraField $primary 'UserPrincipalName' 'User UPNs' 'Lines' -Tip 'One UPN per line.'
-Add-EntraField $primary 'DeviceSource' 'Device discovery' 'Choice' @('Entra owned/registered devices','Sign-in logs only') -Tip 'Sign-in logs only bypasses owned/registered devices and counts successful Windows Sign In events. Devices must still resolve in Entra for Windows validation and export.'
-Add-EntraField $primary 'DeviceMode' 'Device selection' 'Choice' @('Latest','All') -Tip 'Entra: Latest active Intune-managed PC or All associated Windows devices. Sign-in logs: Most returns all tied PCs; All returns every eligible PC, ordered by successful event count then newest sign-in.'
-Add-EntraField $primary 'SignInFallback' 'Use Windows Sign In fallback' 'Check' -Tip 'Requires AuditLog.Read.All and Entra ID P1/P2 sign-in logs.'
+Add-EntraField $primary 'DeviceMode' 'Device selection' 'Choice' @('Latest associated Intune-managed PC','All associated Windows PCs','Most-used PCs (sign-in logs)','All PCs (sign-in logs)') -Tip 'Associated choices use Entra owned/registered devices. Sign-in choices use successful Windows Sign In events; Most returns every eligible PC tied for the highest count. Sign-in devices must resolve in Entra.'
+Add-EntraField $primary 'SignInFallback' 'Check sign-ins if no associated PC qualifies' 'Check' -Tip 'Only used when no associated PC qualifies. Returns one eligible Windows PC with the most Windows Sign In events, including failed events. Requires AuditLog.Read.All and Entra ID P1/P2 sign-in logs.'
 Add-EntraField $primary 'SignInDays' 'Sign-in lookback days' -Default '30' -Tip 'Requires AuditLog.Read.All, Microsoft.Graph.Reports and applicable Entra ID P1/P2 licensing. Available history depends on tenant retention and access.'
 Add-EntraField $primary 'OnlyIntuneDevices' 'Only devices in Intune' 'Check' -Tip 'Confirm device presence in Intune inventory. Requires DeviceManagementManagedDevices.Read.All.'
 Add-EntraField $primary 'Verbose' 'Verbose logging' 'Check' -Tip 'Include per-device lookup details in the activity log.'
@@ -1367,6 +1558,114 @@ $workspaceNote.SetResourceReference([Windows.Controls.TextBlock]::ForegroundProp
 [void]$authMethods.Fields.LogAnalyticsWorkspaceId.Children.Add($workspaceNote)
 Add-EntraField $authMethods 'RegistrationLookbackDays' 'Registration lookback days' -Default '365' -Tip 'AuditLogs history to include (1-730 days). Used only when a workspace ID is supplied.'
 Add-EntraField $authMethods 'SignInLookbackDays' '2FA sign-in lookback days' -Default '90' -Tip 'SigninLogs history to include (1-730 days). Used only when a workspace ID is supplied.'
+
+$oathNav = [Windows.Controls.RadioButton]::new()
+$oathNav.Content = 'OATH Tokens'; $oathNav.GroupName = 'EntraNavigation'; $oathNav.Style = $script:Window.FindResource('NavItem'); $oathNav.Tag = $script:PagesHost.Items.Count
+$oathNav.Add_Checked({ param($sender,$eventArgs) $script:PagesHost.SelectedIndex = [int]$sender.Tag })
+[void]$script:NavSections['Users'].Children.Add($oathNav)
+$oathTabs = [Windows.Controls.TabControl]::new(); $oathTabs.Style = $script:Window.FindResource('FeatureTabs'); $oathTabs.Tag = 'Ready'
+$oathHost = [Windows.Controls.TabItem]::new(); $oathHost.Content = $oathTabs
+$script:OathGroup = @{ Title='OATH Tokens'; Navigation=$oathNav; Tabs=$oathTabs; HostTab=$oathHost; SelectedIndex=0 }
+$oathHost.Tag = $script:OathGroup
+[void]$script:PagesHost.Items.Add($oathHost)
+
+$oath = Add-EntraPage -Id 'Oath' -Section 'Users' -Title 'Upload Hardware OATH Tokens' -Description 'Preview a CSV file, select tokens and upload them unassigned to the connected tenant. Microsoft Graph hardware OATH APIs are in preview.' -RelativePath 'Import-HardwareOathTokens.ps1' -Scopes @('Policy.ReadWrite.AuthenticationMethod') -Group $script:OathGroup -TabLabel 'Upload'
+$oath.OathPreviewReady = $false
+$oath.OathArguments = $null
+$oath.Run.Content = 'Upload selected'
+Add-EntraField $oath 'TokenFile' 'Token CSV' 'File' -Tip 'UTF-8 CSV with serial number and secret key columns.'
+Add-EntraField $oath 'Manufacturer' 'Manufacturer (if missing from file)'
+Add-EntraField $oath 'Model' 'Model (if missing from file)'
+Add-EntraField $oath 'Interval' 'Interval seconds (if missing)' 'Choice' @('Choose interval','30','60')
+Add-EntraField $oath 'HashFunction' 'Hash (if missing)' 'Choice' @('Choose hash','hmacsha1','hmacsha256')
+$oath.PreviewTokens = New-EntraButton -Text 'Preview tokens' -Tip 'Validate the file locally without connecting to Graph'
+$oath.PreviewTokens.Tag = $oath
+[void]$oath.Actions.Children.Insert(0,$oath.PreviewTokens)
+$oath.PreviewTokens.Add_Click({
+    param($sender,$eventArgs)
+    $page = $sender.Tag
+    try {
+        $arguments = Get-EntraOathPreviewArguments $page
+        Clear-EntraOathPreview $page
+        $page.OathArguments = $arguments
+        $page.Table.Columns[0].Visibility = 'Visible'
+        Start-EntraOperation -Page $page -Kind 'OathPreview' -PreparedInvocation @{ Parameters=$arguments; Summary=''; Preview=$true }
+    } catch { Write-EntraActivity $page $_.Exception.Message 'ERROR' }
+})
+$oath.Table.AutoGenerateColumns = $false
+$oath.Table.IsReadOnly = $false
+$includeColumn = [Windows.Controls.DataGridCheckBoxColumn]::new()
+$oath.OathSelectAll = [Windows.Controls.CheckBox]::new()
+$oath.OathSelectAll.Content = 'Include'
+$oath.OathSelectAll.ToolTip = 'Select or deselect all visible preview rows'
+$oath.OathSelectAll.Tag = $oath
+$oath.OathSelectAll.IsEnabled = $false
+$oath.OathSelectAll.Add_Click({
+    param($sender,$eventArgs)
+    $page = $sender.Tag
+    [void]$page.Table.CommitEdit([Windows.Controls.DataGridEditingUnit]::Cell, $true)
+    [void]$page.Table.CommitEdit([Windows.Controls.DataGridEditingUnit]::Row, $true)
+    $visible = @($page.Table.ItemsSource | Where-Object { $_.PSObject.Properties['Include'] })
+    $include = $page.OathSelectionMixed -or [bool]$sender.IsChecked
+    foreach ($row in $visible) { $row.Include = $include }
+    Update-EntraResults $page
+})
+$includeColumn.Header = $oath.OathSelectAll
+$includeColumn.Binding = [Windows.Data.Binding]::new('Include')
+$includeColumn.Binding.Mode = 'TwoWay'
+$editingStyle = [Windows.Style]::new([Windows.Controls.CheckBox], $includeColumn.EditingElementStyle)
+[void]$editingStyle.Setters.Add([Windows.Setter]::new([Windows.FrameworkElement]::TagProperty, $oath))
+$rowClick = [Windows.RoutedEventHandler]{
+    param($sender,$eventArgs)
+    $binding = $sender.GetBindingExpression([Windows.Controls.Primitives.ToggleButton]::IsCheckedProperty)
+    if ($binding) { $binding.UpdateSource() }
+    Update-EntraOathSelection $sender.Tag
+}
+[void]$editingStyle.Setters.Add([Windows.EventSetter]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent, $rowClick))
+$includeColumn.EditingElementStyle = $editingStyle
+[void]$oath.Table.Columns.Add($includeColumn)
+$oath.Table.Tag = $oath
+$oath.Table.Add_CellEditEnding({
+    param($sender,$eventArgs)
+    $update = [Action[object]]{ param($page) Update-EntraOathSelection $page }
+    [void]$sender.Dispatcher.BeginInvoke([Windows.Threading.DispatcherPriority]::Background, $update, $sender.Tag)
+})
+foreach ($name in @('Row','SerialNumber','Manufacturer','Model','Interval','Hash','Status','Detail')) {
+    $column = [Windows.Controls.DataGridTextColumn]::new()
+    $column.Header = $name
+    $column.Binding = [Windows.Data.Binding]::new($name)
+    $column.IsReadOnly = $true
+    [void]$oath.Table.Columns.Add($column)
+}
+
+$oathInventory = Add-EntraPage -Id 'OathInventory' -Section 'Users' -Title 'Manage Hardware OATH Tokens' -Description 'Load Graph beta hardware token inventory, then assign or delete an available, unassigned token. Legacy tokens may not appear. Assigned tokens require user activation.' -RelativePath 'Manage-HardwareOathTokens.ps1' -Scopes @('Policy.Read.All') -Group $script:OathGroup -TabLabel 'Manage'
+$oathInventory.InventoryTenant = ''
+$oathInventory.Run.Content = 'Load tokens'
+Add-EntraField $oathInventory 'TargetUser' 'User principal name' -Tip 'UPN of the user who will activate the selected token.'
+$oathInventory.AssignToken = New-EntraButton -Text 'Assign selected' -Tip 'Assign the selected available token without activating it'
+$oathInventory.AssignToken.Tag = $oathInventory
+$oathInventory.AssignToken.IsEnabled = $false
+[void]$oathInventory.Actions.Children.Insert(1,$oathInventory.AssignToken)
+$oathInventory.AssignToken.Add_Click({
+    param($sender,$eventArgs)
+    try { Start-EntraOperation -Page $sender.Tag -PreparedInvocation (Get-EntraOathInventoryAssignment $sender.Tag) }
+    catch { Write-EntraActivity $sender.Tag $_.Exception.Message 'ERROR' }
+})
+$oathInventory.DeleteToken = New-EntraButton -Text 'Delete selected' -Tip 'Permanently delete the selected available, unassigned token'
+$oathInventory.DeleteToken.Tag = $oathInventory
+$oathInventory.DeleteToken.IsEnabled = $false
+[void]$oathInventory.Actions.Children.Insert(2,$oathInventory.DeleteToken)
+$oathInventory.DeleteToken.Add_Click({
+    param($sender,$eventArgs)
+    try { Start-EntraOperation -Page $sender.Tag -PreparedInvocation (Get-EntraOathInventoryDeletion $sender.Tag) }
+    catch { Write-EntraActivity $sender.Tag $_.Exception.Message 'ERROR' }
+})
+$oathInventory.Table.SelectionMode = 'Single'
+$oathInventory.Table.SelectionUnit = 'FullRow'
+$oathInventory.Table.Tag = $oathInventory
+$oathInventory.Table.Add_SelectionChanged({ param($sender,$eventArgs) Update-EntraOathInventorySelection $sender.Tag })
+$oathInventory.Controls.TargetUser.Tag = $oathInventory
+$oathInventory.Controls.TargetUser.Add_TextChanged({ param($sender,$eventArgs) Update-EntraOathInventorySelection $sender.Tag })
 
 $cleanup = Add-EntraPage -Id 'DeviceCleanup' -Section 'Devices' -Title 'Device Cleanup' -Description 'Find stale or unwanted Entra devices (inactive Windows devices, a CSV, or device names), review their Intune/Autopilot status, and delete the ones you select. Preview mode makes no changes.' -RelativePath 'Invoke-EntraDeviceCleanup.ps1' -Scopes @('Device.Read.All')
 $cleanup.Run.Content = 'Load devices'
@@ -1469,6 +1768,22 @@ foreach ($page in $script:Pages) {
             $page.Controls[$key].Tag = $page
             $page.Controls[$key].Add_TextChanged({ param($sender,$eventArgs) Update-EntraRunAvailability $sender.Tag })
         }
+        $page.Controls.DeviceMode.Tag = $page
+        $page.Controls.DeviceMode.Add_SelectionChanged({ param($sender,$eventArgs) Update-EntraForm $sender.Tag })
+    } elseif ($page.Id -eq 'Oath') {
+        $page.Controls.TokenFile.Tag = $page
+        $page.Controls.TokenFile.Add_TextChanged({
+            param($sender,$eventArgs)
+            Clear-EntraOathPreview $sender.Tag
+        })
+        foreach ($key in @('Manufacturer','Model')) {
+            $page.Controls[$key].Tag = $page
+            $page.Controls[$key].Add_TextChanged({ param($sender,$eventArgs) Clear-EntraOathPreview $sender.Tag })
+        }
+        foreach ($key in @('Interval','HashFunction')) {
+            $page.Controls[$key].Tag = $page
+            $page.Controls[$key].Add_SelectionChanged({ param($sender,$eventArgs) Clear-EntraOathPreview $sender.Tag })
+        }
     } elseif ($page.Id -eq 'AuthMethods') {
         $page.Controls.LogAnalyticsWorkspaceId.Tag = $page
         $page.Controls.LogAnalyticsWorkspaceId.Add_TextChanged({
@@ -1484,7 +1799,7 @@ foreach ($page in $script:Pages) {
             $page.Controls[$key].Add_TextChanged({ param($sender,$eventArgs) Update-EntraRunAvailability $sender.Tag })
         }
     }
-    foreach ($key in @('Source','Action','DeviceSource','SignInFallback')) {
+    foreach ($key in @('Source','Action','SignInFallback')) {
         if ($page.Controls.ContainsKey($key)) {
             $control = $page.Controls[$key]
             $control.Tag = $page
@@ -1498,21 +1813,44 @@ foreach ($page in $script:Pages) {
     if (-not $page.Available) { Write-EntraActivity $page "Missing script: $($page.Path)" 'ERROR' }
     Update-EntraForm $page; Update-EntraResults $page
 }
-$script:PagesHost.Add_SelectionChanged({
-    $index = $script:PagesHost.SelectedIndex
-    if ($index -ge 0 -and $index -lt $script:Pages.Count) {
-        $page = $script:Pages[$index]
-        $script:Window.FindName('PageTitle').Text = $page.Title
-        $script:Window.FindName('PageDescription').Text = $page.Description
-        $page.Navigation.IsChecked = $true
+function Get-EntraCurrentPage {
+    $hostTab = $script:PagesHost.SelectedItem
+    if (-not $hostTab) { return $null }
+    $item = $hostTab.Tag
+    if ($item -and $item.ContainsKey('Tabs')) {
+        if (-not $item.Tabs.SelectedItem) { return $null }
+        return $item.Tabs.SelectedItem.Tag
     }
+    return $item
+}
+function Update-EntraCurrentPage {
+    $page = Get-EntraCurrentPage
+    if (-not $page) { return }
+    $script:Window.FindName('PageTitle').Text = if ($page.Id -in @('Oath','OathInventory')) { $script:OathGroup.Title } else { $page.Title }
+    $script:Window.FindName('PageDescription').Text = $page.Description
+    $page.Navigation.IsChecked = $true
+}
+$script:OathGroup.Tabs.SelectedIndex = 0
+$script:OathGroup.Tabs.Add_SelectionChanged({
+    param($sender,$eventArgs)
+    if ($eventArgs.OriginalSource -ne $sender) { return }
+    if ($sender.Tag -eq 'Busy') {
+        if ($sender.SelectedIndex -ne $script:OathGroup.SelectedIndex) { $sender.SelectedIndex = $script:OathGroup.SelectedIndex }
+        return
+    }
+    if ($sender.SelectedIndex -ge 0) { $script:OathGroup.SelectedIndex = $sender.SelectedIndex }
+    if ($script:PagesHost.SelectedItem -eq $script:OathGroup.HostTab) { Update-EntraCurrentPage }
+})
+$script:PagesHost.Add_SelectionChanged({
+    param($sender,$eventArgs)
+    if ($eventArgs.OriginalSource -eq $sender) { Update-EntraCurrentPage }
 })
 $startNavigation = @($script:NavSections.Values | ForEach-Object { $_.Children } | Select-Object -First 1)[0]
 $script:PagesHost.SelectedIndex = -1
 $script:PagesHost.SelectedIndex = [int]$startNavigation.Tag
 $startNavigation.IsChecked = $true
-$script:Window.FindName('ConnectButton').Add_Click({ Start-EntraOperation -Page $script:Pages[$script:PagesHost.SelectedIndex] -Kind 'Connect' })
-$script:Window.FindName('DisconnectButton').Add_Click({ Start-EntraOperation -Page $script:Pages[$script:PagesHost.SelectedIndex] -Kind 'Disconnect' })
+$script:Window.FindName('ConnectButton').Add_Click({ Start-EntraOperation -Page (Get-EntraCurrentPage) -Kind 'Connect' })
+$script:Window.FindName('DisconnectButton').Add_Click({ Start-EntraOperation -Page (Get-EntraCurrentPage) -Kind 'Disconnect' })
 $script:Window.FindName('ThemeButton').Add_Click({
     param($sender,$eventArgs)
     $colors = if ($script:IsDark) {

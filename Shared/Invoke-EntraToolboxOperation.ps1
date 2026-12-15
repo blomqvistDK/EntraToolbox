@@ -3,6 +3,11 @@ $InformationPreference = 'Continue'
 $VerbosePreference = 'SilentlyContinue'
 $ConfirmPreference = 'None'
 try {
+    if ($Kind -eq 'OathPreview') {
+        if ($Parameters['Action'] -ne 'Preview') { throw 'Invalid local preview operation.' }
+        & $Path @Parameters | ForEach-Object { $Queue.Enqueue($_) }
+        return
+    }
     foreach ($module in $Modules) { Import-Module $module -ErrorAction Stop }
     if ($Kind -eq 'Disconnect') {
         Disconnect-MgGraph -ErrorAction Stop | Out-Null
@@ -13,7 +18,8 @@ try {
     if ($context -and $ExpectedTenant -and $context.TenantId -ne $ExpectedTenant) { throw 'Graph tenant changed. Sign out and reconnect before continuing.' }
     if ($context -and $RequestedTenant -and $context.TenantId -ne $RequestedTenant) { throw 'The Graph session belongs to a different tenant. Sign out first.' }
     if (-not $context -or @($Scopes | Where-Object { $_ -notin $context.Scopes }).Count) {
-        if ($Kind -eq 'Run' -and $Parameters['Action'] -in @('Delete','Disable') -and -not $Parameters['WhatIf']) {
+        if ($Kind -eq 'Run' -and [IO.Path]::GetFileName($Path) -eq 'Invoke-EntraDeviceCleanup.ps1' -and
+            $Parameters['Action'] -in @('Delete','Disable') -and -not $Parameters['WhatIf']) {
             throw 'Sign in on Device Cleanup with Preview only unchecked to grant write permissions before confirming disable or deletion.'
         }
         $connect = @{ Scopes=$Scopes; NoWelcome=$true; ContextScope='Process'; ErrorAction='Stop' }
@@ -30,5 +36,13 @@ try {
     }
 } catch {
     $State.Fatal = $_.Exception.Message
-    Write-Error -ErrorRecord $_ -ErrorAction Continue
+    if ($Kind -eq 'Run' -and $Parameters['Action'] -eq 'List' -and
+        [IO.Path]::GetFileName($Path) -eq 'Manage-HardwareOathTokens.ps1') {
+        $errorFile = [IO.Path]::GetFileName($_.InvocationInfo.ScriptName)
+        $errorLine = $_.InvocationInfo.ScriptLineNumber
+        if ($errorFile -and $errorLine -gt 0) { $State.Fatal += " (at $errorFile line $errorLine)" }
+        Write-Error -Message $State.Fatal -ErrorAction Continue
+    } else {
+        Write-Error -ErrorRecord $_ -ErrorAction Continue
+    }
 }

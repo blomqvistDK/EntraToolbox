@@ -29,6 +29,8 @@ $sourcePaths = @(
     'Features\Get-DevicesLastUser.ps1',
     'Features\Get-UserAuthMethodReport.ps1',
     'Features\Get-IntuneBitLockerKeyPresence.ps1',
+    'Features\Import-HardwareOathTokens.ps1',
+    'Features\Manage-HardwareOathTokens.ps1',
     'Features\Invoke-EntraDeviceCleanup.ps1',
     'Features\ExtensionAttributes\Set-ExtensionAttribute.ps1'
 )
@@ -36,6 +38,33 @@ foreach ($relativePath in $sourcePaths) {
     $parseTokens = $null; $parseErrors = $null
     [void][Management.Automation.Language.Parser]::ParseFile((Join-Path $testRoot $relativePath),[ref]$parseTokens,[ref]$parseErrors)
     Assert-EntraTest ($parseErrors.Count -eq 0) "Syntax: $relativePath"
+}
+& {
+    $scopedUi = . (Join-Path $testRoot 'Invoke-EntraToolbox-GUI.ps1') -ValidateOnly
+    try {
+        $scopedUi.Window.ShowActivated = $false
+        $scopedUi.Window.WindowStartupLocation = 'Manual'
+        $scopedUi.Window.Left = -10000; $scopedUi.Window.Top = -10000
+        $scopedUi.Window.Show()
+        $page = $scopedUi.Pages | Where-Object Id -eq 'Oath'
+        [void]$page.Results.Add([pscustomobject]@{ Include=$true; Row=2; SerialNumber='0001'; Status='Ready' })
+        [void]$page.Results.Add([pscustomobject]@{ Include=$true; Row=3; SerialNumber='0002'; Status='Ready' })
+        $page.Filter.Text = '000'
+        $page.Navigation.IsChecked = $true
+        $scopedUi.Window.UpdateLayout()
+        $page.Table.ScrollIntoView($page.Results[0])
+        $scopedUi.Window.UpdateLayout()
+        $page.Table.CurrentCell = [Windows.Controls.DataGridCellInfo]::new($page.Results[0], $page.Table.Columns[0])
+        Assert-EntraTest ($page.Table.BeginEdit()) 'OATH checkbox enters edit mode in launcher scope'
+        $editor = $page.Table.Columns[0].GetCellContent($page.Results[0])
+        $click = $editor.GetType().GetMethod('OnClick', [Reflection.BindingFlags]'Instance,NonPublic')
+        [void]$click.Invoke($editor, @())
+        [void]$page.Table.CommitEdit([Windows.Controls.DataGridEditingUnit]::Cell, $true)
+        [void]$page.Table.CommitEdit([Windows.Controls.DataGridEditingUnit]::Row, $true)
+        $page.OathSelectAll.IsChecked = $true
+        $scopedUi.Window.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+        Assert-EntraTest (-not $page.Results[0].Include -and $null -eq $page.OathSelectAll.IsChecked) 'Deferred OATH selection update works in launcher scope'
+    } finally { $scopedUi.Window.Close() }
 }
 $portableDirectory = Join-Path ([IO.Path]::GetTempPath()) ('Entra portable tests ' + [guid]::NewGuid().ToString('N'))
 $portableRoot = Join-Path $portableDirectory 'Copied Entra Toolbox'
@@ -54,7 +83,7 @@ try {
     try {
         $portableLauncher = Join-Path $portableRoot 'Invoke-EntraToolbox-GUI.ps1'
         $portableUi = . $portableLauncher -ValidateOnly
-        Assert-EntraTest ($portableUi.PageCount -eq 9 -and $portableUi.MissingScripts -eq 0) 'Copied toolbox resolves all nine features from another directory containing spaces'
+        Assert-EntraTest ($portableUi.PageCount -eq 11 -and $portableUi.MissingScripts -eq 0) 'Copied toolbox resolves all eleven features from another directory containing spaces'
         $portableHandle = [Windows.Interop.WindowInteropHelper]::new($portableUi.Window).Handle
         $portableRelaunch = [ToolboxTaskbar.WindowProperties]::Read($portableHandle, 2)
         Assert-EntraTest ($portableUi.Window.Icon -and $portableRelaunch.Contains('"' + $portableLauncher + '"')) 'Copied toolbox loads its window icon and relaunch command from its own path'
@@ -84,7 +113,7 @@ try {
         $portableUi.Window.Close()
         $portableUi = $null
         $customUi = . $portableLauncher -ScriptsRoot $customRoot -ValidateOnly
-        Assert-EntraTest ($customUi.PageCount -eq 9 -and $customUi.MissingScripts -eq 0) 'ScriptsRoot override retains the existing nested feature layout'
+        Assert-EntraTest ($customUi.PageCount -eq 11 -and $customUi.MissingScripts -eq 0) 'ScriptsRoot override retains the existing nested feature layout'
         Assert-EntraTest (@($customUi.Pages | Where-Object { -not $_.Path.StartsWith($customRoot,[StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) 'Custom feature root does not change bundled Shared worker resolution'
         $customUi.Window.Close()
         $customUi = $null
@@ -167,7 +196,7 @@ Assert-EntraTest ($statusLight.Fill.Color -eq $ui.Window.Resources['ErrorBrush']
     function Connect-MgGraph { $probe.UnexpectedCalls++; throw 'Unexpected sign-in' }
     function Disconnect-MgGraph { $probe.UnexpectedCalls++; throw 'Unexpected sign-out' }
     function Invoke-MgGraphRequest { $probe.UnexpectedCalls++; throw 'Unexpected Graph request' }
-    $page = $script:Pages[$script:PagesHost.SelectedIndex]
+    $page = Get-EntraCurrentPage
     try {
         Initialize-EntraConnection
         Assert-EntraTest ($ui.Window.FindName('ConnectionText').Text -eq 'Connected' -and $statusLight.Fill.Color -eq $ui.Window.Resources['SuccessBrush'].Color) 'Startup detects an existing context without requiring feature scopes'
@@ -197,7 +226,7 @@ Assert-EntraTest ($statusLight.Fill.Color -eq $ui.Window.Resources['ErrorBrush']
         $page.Activity.IsExpanded = $false
     }
 }
-Assert-EntraTest ($ui.PageCount -eq 9 -and $ui.MissingScripts -eq 0) 'Nine pages and companion script paths'
+Assert-EntraTest ($ui.PageCount -eq 11 -and $ui.MissingScripts -eq 0) 'Eleven pages and companion script paths'
 $launcherHelp = Get-Content -LiteralPath (Join-Path $testRoot 'Invoke-EntraToolbox-GUI.ps1') -Raw
 $launcherHelp = $launcherHelp.Substring(0,$launcherHelp.IndexOf('#>'))
 foreach ($descriptor in $ui.Pages) {
@@ -208,7 +237,7 @@ Assert-EntraTest ($ui.Window.FindName('PageTitle').Text -eq 'Find Primary PCs') 
 $navLayout = @(foreach ($child in $script:Navigation.Children) {
     if ($child -is [Windows.Controls.TextBlock]) { "[$($child.Text)]" } else { foreach ($item in $child.Children) { $item.Content } }
 }) -join '|'
-Assert-EntraTest ($navLayout -eq '[USER-DEVICE AFFINITY]|Find Primary PCs|Device Last User(s)|[GROUPS]|Add Group Members|Create Security Groups|Export Group Members|[USERS]|User Extension Attributes|User Authentication Methods|[DEVICES]|Device Cleanup|BitLocker Key Presence') "Menu groups features under section headings: $navLayout"
+Assert-EntraTest ($navLayout -eq '[USER-DEVICE AFFINITY]|Find Primary PCs|Device Last User(s)|[GROUPS]|Add Group Members|Create Security Groups|Export Group Members|[USERS]|User Extension Attributes|User Authentication Methods|OATH Tokens|[DEVICES]|Device Cleanup|BitLocker Key Presence') "Menu groups features under section headings: $navLayout"
 Assert-EntraTest (@($ui.Pages | Where-Object { $_.Navigation.IsChecked }).Id -join ',' -eq 'PrimaryPC') 'Startup checks only the first menu item'
 $themeButton = $ui.Window.FindName('ThemeButton')
 $themeButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
@@ -224,6 +253,225 @@ $attributePage = $ui.Pages | Where-Object { $_.Id -eq 'Attributes' }
 $cleanupPage = $ui.Pages | Where-Object { $_.Id -eq 'DeviceCleanup' }
 $bitLockerPage = $ui.Pages | Where-Object { $_.Id -eq 'BitLocker' }
 $authMethodsPage = $ui.Pages | Where-Object { $_.Id -eq 'AuthMethods' }
+$oathPage = $ui.Pages | Where-Object { $_.Id -eq 'Oath' }
+$oathInventoryPage = $ui.Pages | Where-Object { $_.Id -eq 'OathInventory' }
+Assert-EntraTest ($oathInventoryPage -and $oathInventoryPage.Run.IsEnabled -and -not $oathInventoryPage.AssignToken.IsEnabled -and -not $oathInventoryPage.DeleteToken.IsEnabled -and (Get-EntraInvocation $oathInventoryPage).Parameters.Action -eq 'List') 'OATH inventory starts in list mode without an actionable selection'
+$savedInventoryTenant = $script:ConnectedTenant
+try {
+    $script:ConnectedTenant = 'mock-tenant'
+    $oathInventoryPage.InventoryTenant = 'mock-tenant'
+    $inventoryRow = [pscustomobject]@{ SerialNumber='0001'; Status='available'; IsAssigned=$false; AssignedTo=''; AssignedToId=''; TokenId='11111111-1111-1111-1111-111111111111' }
+    [void]$oathInventoryPage.Results.Add($inventoryRow)
+    Update-EntraResults $oathInventoryPage
+    $oathInventoryPage.Table.SelectedItem = $inventoryRow
+    Update-EntraOathInventorySelection $oathInventoryPage
+    Assert-EntraTest ($oathInventoryPage.DeleteToken.IsEnabled -and -not $oathInventoryPage.AssignToken.IsEnabled) 'An unassigned token can be deleted without entering a user'
+    $inventoryDeletion = Get-EntraOathInventoryDeletion $oathInventoryPage
+    $deleteScopes = (Get-EntraRequirements $oathInventoryPage $inventoryDeletion.Parameters).Scopes
+    $deleteConfirmation = Get-EntraConfirmationMessage $oathInventoryPage $inventoryDeletion
+    Assert-EntraTest ($inventoryDeletion.Parameters.TokenId -eq $inventoryRow.TokenId -and $inventoryDeletion.Parameters.ExpectedSerialNumber -eq '0001' -and $inventoryDeletion.Parameters.ExpectedTenantId -eq 'mock-tenant' -and $deleteConfirmation -like '*0001*' -and $deleteConfirmation -like '*mock-tenant*' -and 'Policy.ReadWrite.AuthenticationMethod' -in $deleteScopes) 'OATH deletion confirms the token and tenant and requests delete permission'
+    $oathInventoryPage.Controls.TargetUser.Text = ' user@example.test '
+    Assert-EntraTest ($oathInventoryPage.AssignToken.IsEnabled) 'An available token and user enable assignment'
+    $inventoryAssignment = Get-EntraOathInventoryAssignment $oathInventoryPage
+    $inventoryScopes = (Get-EntraRequirements $oathInventoryPage $inventoryAssignment.Parameters).Scopes
+    Assert-EntraTest ($inventoryAssignment.Parameters.TokenId -eq $inventoryRow.TokenId -and $inventoryAssignment.Parameters.ExpectedSerialNumber -eq '0001' -and $inventoryAssignment.Parameters.UserPrincipalName -eq 'user@example.test' -and $inventoryAssignment.Parameters.ExpectedTenantId -eq 'mock-tenant' -and $inventoryAssignment.Summary -like '*0001*user@example.test*activate*' -and 'UserAuthenticationMethod.ReadWrite.All' -in $inventoryScopes -and 'Policy.Read.All' -in $inventoryScopes) 'OATH assignment confirms the token, user, tenant and required permissions'
+    $inventoryRow.Status = 'assigned'
+    Update-EntraOathInventorySelection $oathInventoryPage
+    Assert-EntraTest (-not $oathInventoryPage.AssignToken.IsEnabled -and -not $oathInventoryPage.DeleteToken.IsEnabled) 'Assigned tokens cannot be reassigned or deleted'
+    $inventoryRow.Status = 'available'
+    $inventoryRow.IsAssigned = $true
+    Update-EntraOathInventorySelection $oathInventoryPage
+    Assert-EntraTest (-not $oathInventoryPage.AssignToken.IsEnabled -and -not $oathInventoryPage.DeleteToken.IsEnabled) 'A token with an existing owner cannot be assigned or deleted'
+    $inventoryRow.IsAssigned = $false
+    $oathInventoryPage.InventoryTenant = 'other-tenant'
+    Update-EntraOathInventorySelection $oathInventoryPage
+    Assert-EntraTest (-not $oathInventoryPage.AssignToken.IsEnabled -and -not $oathInventoryPage.DeleteToken.IsEnabled) 'Inventory loaded in another tenant cannot be changed'
+} finally {
+    $script:ConnectedTenant = $savedInventoryTenant
+    $oathInventoryPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+}
+$savedHostIndex = $script:PagesHost.SelectedIndex
+$savedWindowWidth = $ui.Window.Width
+$savedWindowHeight = $ui.Window.Height
+$savedDarkTheme = $script:IsDark
+try {
+    $script:PagesHost.SelectedIndex = [int]$oathPage.Navigation.Tag
+    Assert-EntraTest ($script:OathGroup.Tabs.Items.Count -eq 2 -and $script:OathGroup.Tabs.Items[0].Header -eq 'Upload' -and $script:OathGroup.Tabs.Items[1].Header -eq 'Manage' -and (Get-EntraCurrentPage).Id -eq 'Oath' -and $ui.Window.FindName('PageTitle').Text -eq 'OATH Tokens') 'OATH navigation opens the Upload tab under a single title'
+    $script:OathGroup.Tabs.ApplyTemplate() | Out-Null
+    $lockOverlay = $script:OathGroup.Tabs.Template.FindName('LockOverlay', $script:OathGroup.Tabs)
+    Assert-EntraTest ($lockOverlay -and $lockOverlay.Visibility -eq 'Collapsed') 'OATH tab headers are visible and unlocked initially'
+    $ui.Window.UpdateLayout()
+    $uploadHeader = $script:OathGroup.Tabs.Items[0]
+    $manageHeader = $script:OathGroup.Tabs.Items[1]
+    [void]$uploadHeader.Focus()
+    $moved = $uploadHeader.MoveFocus([Windows.Input.TraversalRequest]::new([Windows.Input.FocusNavigationDirection]::Right))
+    Assert-EntraTest ($moved -and $manageHeader.IsKeyboardFocusWithin -and (Get-EntraCurrentPage).Id -eq 'OathInventory') 'Keyboard focus can select the Manage tab'
+    [void]$manageHeader.MoveFocus([Windows.Input.TraversalRequest]::new([Windows.Input.FocusNavigationDirection]::Left))
+    Assert-EntraTest ((Get-EntraCurrentPage).Id -eq 'Oath') 'Keyboard focus can return to Upload'
+    $oathPage.Controls.Manufacturer.Text = 'Example vendor'
+    $oathPage.Filter.Text = 'upload filter'
+    $oathPage.ActivitySummary.Text = 'upload activity'
+    [void]$oathPage.Results.Add([pscustomobject]@{ Row=2; SerialNumber='0001'; Include=$true; Status='Ready' })
+    $script:OathGroup.Tabs.SelectedIndex = 1
+    Assert-EntraTest ((Get-EntraCurrentPage).Id -eq 'OathInventory' -and $ui.Window.FindName('PageTitle').Text -eq 'OATH Tokens' -and $ui.Window.FindName('PageDescription').Text -eq $oathInventoryPage.Description -and 'Policy.Read.All' -in (Get-EntraRequirements (Get-EntraCurrentPage) @{}).Scopes) 'Manage selection updates the active page and its sign-in requirements'
+    $oathInventoryPage.Controls.TargetUser.Text = 'user@example.test'
+    $oathInventoryPage.Filter.Text = 'manage filter'
+    $oathInventoryPage.ActivitySummary.Text = 'manage activity'
+    [void]$oathInventoryPage.Results.Add([pscustomobject]@{ SerialNumber='0002'; Status='available'; IsAssigned=$false })
+    $script:PagesHost.SelectedIndex = [int]$primaryPage.Navigation.Tag
+    Assert-EntraTest ((Get-EntraCurrentPage).Id -eq 'PrimaryPC' -and $ui.Window.FindName('PageTitle').Text -eq 'Find Primary PCs') 'Navigation away resolves the other feature correctly'
+    $script:PagesHost.SelectedIndex = [int]$oathPage.Navigation.Tag
+    Assert-EntraTest ((Get-EntraCurrentPage).Id -eq 'OathInventory' -and $script:OathGroup.Tabs.SelectedIndex -eq 1 -and $oathInventoryPage.Controls.TargetUser.Text -eq 'user@example.test' -and $oathInventoryPage.Filter.Text -eq 'manage filter' -and $oathInventoryPage.ActivitySummary.Text -eq 'manage activity' -and $oathInventoryPage.Results.Count -eq 1) 'Returning remembers the Manage tab and its state'
+    $oathInventoryPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    $script:OathGroup.Tabs.SelectedIndex = 0
+    Assert-EntraTest ($oathPage.Controls.Manufacturer.Text -eq 'Example vendor' -and $oathPage.Filter.Text -eq 'upload filter' -and $oathPage.ActivitySummary.Text -eq 'upload activity' -and $oathPage.Results.Count -eq 1 -and $oathInventoryPage.Results.Count -eq 0 -and 'Policy.ReadWrite.AuthenticationMethod' -in (Get-EntraRequirements (Get-EntraCurrentPage) @{}).Scopes) 'Resetting Manage preserves Upload state and its sign-in requirements'
+    $script:Job = @{ Page=$oathPage }
+    Set-EntraBusy $true
+    $script:OathGroup.Tabs.SelectedIndex = 1
+    Assert-EntraTest ($script:OathGroup.Tabs.SelectedIndex -eq 0 -and (Get-EntraCurrentPage).Id -eq 'Oath' -and $lockOverlay.Visibility -eq 'Visible' -and $oathPage.Stop.IsEnabled) 'Busy operations block OATH tab changes without disabling Stop'
+    [void]$uploadHeader.Focus()
+    [void]$uploadHeader.MoveFocus([Windows.Input.TraversalRequest]::new([Windows.Input.FocusNavigationDirection]::Right))
+    Assert-EntraTest ((Get-EntraCurrentPage).Id -eq 'Oath' -and $oathPage.Stop.IsEnabled) 'Keyboard focus cannot change OATH tabs while busy'
+    $script:PagesHost.SelectedIndex = [int]$primaryPage.Navigation.Tag
+    $script:PagesHost.SelectedIndex = [int]$oathPage.Navigation.Tag
+    Assert-EntraTest ((Get-EntraCurrentPage).Id -eq 'Oath' -and $oathPage.Stop.IsEnabled) 'Navigating away and back during work returns to the running tab'
+    $script:Job = $null
+    Set-EntraBusy $false
+    $script:OathGroup.Tabs.SelectedIndex = 1
+    Assert-EntraTest ((Get-EntraCurrentPage).Id -eq 'OathInventory' -and $lockOverlay.Visibility -eq 'Collapsed') 'OATH tabs unlock after an operation'
+    foreach ($size in @(@(1050,720),@(1280,900),@(1600,1000))) {
+        $ui.Window.Width = $size[0]; $ui.Window.Height = $size[1]
+        foreach ($dark in @($true,$false)) {
+            if ($script:IsDark -ne $dark) { $themeButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent)) }
+            foreach ($index in @(0,1)) {
+                $script:OathGroup.Tabs.SelectedIndex = $index
+                $ui.Window.UpdateLayout()
+                $header = $script:OathGroup.Tabs.Items[$index]
+                $border = $header.Template.FindName('TabBorder', $header)
+                $page = Get-EntraCurrentPage
+                Assert-EntraTest ($header.IsVisible -and $header.ActualWidth -gt 0 -and $page.Table.ActualWidth -gt 100 -and $page.Table.ActualHeight -ge 80 -and $border.Background.Color -eq $ui.Window.Resources['SelectionBrush'].Color) "OATH tab $index fits $($size[0])x$($size[1]) with dark=$dark"
+            }
+        }
+    }
+} finally {
+    $script:Job = $null
+    Set-EntraBusy $false
+    if ($script:IsDark -ne $savedDarkTheme) { $themeButton.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent)) }
+    $ui.Window.Width = $savedWindowWidth; $ui.Window.Height = $savedWindowHeight
+    $oathPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    $oathInventoryPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    $script:OathGroup.Tabs.SelectedIndex = 0
+    $script:PagesHost.SelectedIndex = $savedHostIndex
+}
+Assert-EntraTest ($oathPage -and -not $oathPage.Run.IsEnabled -and 'Policy.ReadWrite.AuthenticationMethod' -in (Get-EntraRequirements $oathPage @{}).Scopes) 'OATH upload requires preview and the authentication-method policy scope'
+Assert-EntraTest (-not $oathPage.Table.IsReadOnly -and $oathPage.Table.Columns[0].Header -eq $oathPage.OathSelectAll -and $oathPage.OathSelectAll.Content -eq 'Include' -and -not $oathPage.OathSelectAll.IsEnabled -and -not $oathPage.Table.Columns[0].IsReadOnly -and @($oathPage.Table.Columns | Where-Object Header -eq 'Fingerprint').Count -eq 0 -and -not $oathPage.Controls.ContainsKey('Worksheet')) 'OATH preview has a disabled selection header and no worksheet or fingerprint'
+$savedHostIndex = $script:PagesHost.SelectedIndex
+try {
+    foreach ($featurePage in $ui.Pages) {
+        $script:PagesHost.SelectedIndex = [int]$featurePage.Navigation.Tag
+        if ($featurePage.Id -eq 'Oath') { $script:OathGroup.Tabs.SelectedIndex = 0 }
+        elseif ($featurePage.Id -eq 'OathInventory') { $script:OathGroup.Tabs.SelectedIndex = 1 }
+        Assert-EntraTest ((Get-EntraCurrentPage).Id -eq $featurePage.Id) "Navigation resolves the correct feature: $($featurePage.Id)"
+    }
+} finally {
+    $script:OathGroup.Tabs.SelectedIndex = 0
+    $script:PagesHost.SelectedIndex = $savedHostIndex
+}
+$oathFixture = Join-Path ([IO.Path]::GetTempPath()) ('oath-gui-' + [guid]::NewGuid().ToString('N') + '.csv')
+$oathXlsx = [IO.Path]::ChangeExtension($oathFixture, '.xlsx')
+$savedTenant = $script:ConnectedTenant
+$savedTab = $script:PagesHost.SelectedIndex
+try {
+    @('SerialNumber,SecretKey','0001,FAKESEED','0002,FAKESEED2') | Set-Content -LiteralPath $oathFixture -Encoding UTF8
+    Set-Content -LiteralPath $oathXlsx -Value 'synthetic input'
+    $oathPage.Controls.TokenFile.Text = $oathXlsx
+    $rejectedXlsx = $false
+    try { Get-EntraOathPreviewArguments $oathPage } catch { $rejectedXlsx = $_.Exception.Message -eq 'Choose a CSV file.' }
+    Assert-EntraTest $rejectedXlsx 'OATH GUI rejects XLSX input'
+    $oathPage.Controls.TokenFile.Text = $oathFixture
+    $oathPage.Controls.Manufacturer.Text = 'Example'
+    $oathPage.Controls.Model.Text = 'Model'
+    $oathPage.Controls.Interval.SelectedItem = '30'
+    $oathPage.Controls.HashFunction.SelectedItem = 'hmacsha1'
+    $oathPage.OathArguments = Get-EntraOathPreviewArguments $oathPage
+    $oathArgs = $oathPage.OathArguments
+    foreach ($row in @(& $oathPage.Path @oathArgs)) { [void]$oathPage.Results.Add($row) }
+    $oathPage.OathPreviewReady = $true
+    Update-EntraResults $oathPage
+    Assert-EntraTest ($oathPage.OathSelectAll.IsEnabled -and $oathPage.OathSelectAll.IsChecked -eq $true) 'OATH selection header reflects all selected rows'
+    $clickHeader = $oathPage.OathSelectAll.GetType().GetMethod('OnClick', [Reflection.BindingFlags]'Instance,NonPublic')
+    $script:PagesHost.SelectedIndex = [int]$oathPage.Navigation.Tag
+    $ui.Window.UpdateLayout()
+    $oathPage.Table.ScrollIntoView($oathPage.Results[0])
+    $ui.Window.UpdateLayout()
+    $rowDisplay = $oathPage.Table.Columns[0].GetCellContent($oathPage.Results[0])
+    $displayX = $rowDisplay.TransformToAncestor($oathPage.Table).Transform([Windows.Point]::new(0,0)).X
+    $oathPage.Table.CurrentCell = [Windows.Controls.DataGridCellInfo]::new($oathPage.Results[0], $oathPage.Table.Columns[0])
+    Assert-EntraTest ($oathPage.Table.BeginEdit()) 'OATH checkbox cell enters edit mode'
+    $ui.Window.UpdateLayout()
+    $rowEditor = $oathPage.Table.Columns[0].GetCellContent($oathPage.Results[0])
+    $editingX = $rowEditor.TransformToAncestor($oathPage.Table).Transform([Windows.Point]::new(0,0)).X
+    Assert-EntraTest ([Math]::Abs($editingX - $displayX) -lt 1) 'OATH checkbox remains aligned while editing'
+    $clickRow = $rowEditor.GetType().GetMethod('OnClick', [Reflection.BindingFlags]'Instance,NonPublic')
+    [void]$clickRow.Invoke($rowEditor, @())
+    Assert-EntraTest (-not $oathPage.Results[0].Include -and $null -eq $oathPage.OathSelectAll.IsChecked) 'Editing a real OATH grid checkbox updates the selection header'
+    [void]$clickHeader.Invoke($oathPage.OathSelectAll, @())
+    Assert-EntraTest ($oathPage.Results[0].Include -and $oathPage.Results[1].Include -and $oathPage.OathSelectAll.IsChecked -eq $true) 'Header selection commits a pending checkbox edit'
+    $ui.Window.UpdateLayout()
+    $oathPage.Table.ScrollIntoView($oathPage.Results[0])
+    $ui.Window.UpdateLayout()
+    $oathPage.Table.CurrentCell = [Windows.Controls.DataGridCellInfo]::new($oathPage.Results[0], $oathPage.Table.Columns[0])
+    Assert-EntraTest ($oathPage.Table.BeginEdit()) 'OATH checkbox can be edited again'
+    $rowEditor = $oathPage.Table.Columns[0].GetCellContent($oathPage.Results[0])
+    [void]$clickRow.Invoke($rowEditor, @())
+    [void]$oathPage.Table.CancelEdit([Windows.Controls.DataGridEditingUnit]::Cell)
+    [void]$oathPage.Table.CancelEdit([Windows.Controls.DataGridEditingUnit]::Row)
+    $oathPage.OathSelectAll.IsChecked = $true
+    $ui.Window.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
+    Assert-EntraTest (-not $oathPage.Results[0].Include -and $null -eq $oathPage.OathSelectAll.IsChecked) 'Ending an OATH cell edit synchronizes the header with the resulting selection'
+    [void]$clickHeader.Invoke($oathPage.OathSelectAll, @())
+    $oathPage.Filter.Text = '0001'
+    [void]$clickHeader.Invoke($oathPage.OathSelectAll, @())
+    Assert-EntraTest (-not $oathPage.Results[0].Include -and $oathPage.Results[1].Include -and $oathPage.OathSelectAll.IsChecked -eq $false) 'OATH header deselects only the filtered visible row'
+    $oathPage.Filter.Text = ''
+    Assert-EntraTest ($null -eq $oathPage.OathSelectAll.IsChecked) 'OATH selection header reflects a mixed selection'
+    [void]$clickHeader.Invoke($oathPage.OathSelectAll, @())
+    Assert-EntraTest ($oathPage.Results[0].Include -and $oathPage.Results[1].Include -and $oathPage.OathSelectAll.IsChecked -eq $true) 'Clicking a mixed OATH header selects all visible rows'
+    $rowCheck = [Windows.Controls.CheckBox]::new()
+    $rowCheck.Style = $oathPage.Table.Columns[0].EditingElementStyle
+    $rowCheck.DataContext = $oathPage.Results[1]
+    [void]$rowCheck.SetBinding([Windows.Controls.Primitives.ToggleButton]::IsCheckedProperty, [Windows.Data.Binding]::new('Include'))
+    $rowCheck.SetCurrentValue([Windows.Controls.Primitives.ToggleButton]::IsCheckedProperty, $false)
+    $rowCheck.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+    Assert-EntraTest (-not $oathPage.Results[1].Include -and $null -eq $oathPage.OathSelectAll.IsChecked) 'Editing an individual OATH checkbox updates the mixed header'
+    $oathPage.Filter.Text = '0001'
+    [void]$clickHeader.Invoke($oathPage.OathSelectAll, @())
+    [void]$clickHeader.Invoke($oathPage.OathSelectAll, @())
+    Assert-EntraTest ($oathPage.Results[0].Include -and -not $oathPage.Results[1].Include) 'Selecting visible OATH rows preserves hidden deselections'
+    $oathPage.Filter.Text = ''
+    $oathPage.Filter.Text = 'no-such-token'
+    Assert-EntraTest (-not $oathPage.OathSelectAll.IsEnabled -and $oathPage.OathSelectAll.IsChecked -eq $false) 'OATH selection header is disabled for an empty filtered view'
+    $oathPage.Filter.Text = ''
+    Set-EntraBusy $true
+    Assert-EntraTest (-not $oathPage.OathSelectAll.IsEnabled) 'OATH selection header is disabled while busy'
+    Set-EntraBusy $false
+    Assert-EntraTest ($oathPage.OathSelectAll.IsEnabled -and $null -eq $oathPage.OathSelectAll.IsChecked) 'OATH selection header restores its state after busy'
+    $script:ConnectedTenant = 'mock-tenant'
+    $oathInvocation = Get-EntraInvocation $oathPage
+    Assert-EntraTest ($oathInvocation.Parameters.SelectedRows.Count -eq 1 -and $oathInvocation.Parameters.SelectedRows[0] -eq 2 -and $oathInvocation.Parameters.ExpectedTenantId -eq 'mock-tenant' -and ($oathPage.Results | Out-String) -notlike '*FAKESEED*') 'OATH selected-row invocation uses the confirmed tenant without displaying secrets'
+    $oathPage.Results[1].Status = 'Invalid: synthetic'
+    $blockedInvalid = $false
+    try { Get-EntraInvocation $oathPage } catch { $blockedInvalid = $_.Exception.Message -eq 'Preview a valid file before uploading.' }
+    Assert-EntraTest $blockedInvalid 'An unselected invalid OATH row still blocks upload'
+    $oathPage.Controls.Model.Text = 'Changed'
+    Assert-EntraTest (-not $oathPage.OathPreviewReady -and $oathPage.Results.Count -eq 0 -and -not $oathPage.Run.IsEnabled -and -not $oathPage.OathSelectAll.IsEnabled) 'Changing OATH settings invalidates the preview and disables selection'
+} finally {
+    $script:ConnectedTenant = $savedTenant
+    $oathPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    $script:PagesHost.SelectedIndex = $savedTab
+    if (Test-Path -LiteralPath $oathFixture) { Remove-Item -LiteralPath $oathFixture -Force }
+    if (Test-Path -LiteralPath $oathXlsx) { Remove-Item -LiteralPath $oathXlsx -Force }
+}
 Assert-EntraTest ($authMethodsPage -and $authMethodsPage.Controls.LogAnalyticsWorkspaceId.Text -eq '' -and $authMethodsPage.Controls.RegistrationLookbackDays.Text -eq '365' -and $authMethodsPage.Controls.SignInLookbackDays.Text -eq '90') 'Authentication report defaults to Graph-only with the existing Log Analytics lookback windows'
 $workspaceNote = @($authMethodsPage.Fields.LogAnalyticsWorkspaceId.Children | Where-Object { $_ -is [Windows.Controls.TextBlock] })[-1]
 Assert-EntraTest ($workspaceNote.Visibility -eq 'Visible' -and $workspaceNote.Text.Contains('Optional') -and $workspaceNote.Text.Contains('Graph-only') -and $workspaceNote.Text.Contains('registration audit events') -and $workspaceNote.Text.Contains('second factor')) 'Visible workspace note explains the optional field and extra Log Analytics data'
@@ -509,12 +757,12 @@ Assert-EntraTest ('DeviceManagementManagedDevices.Read.All' -notin (Get-EntraReq
 $primaryPage.Controls.Verbose.IsChecked = $true
 $verboseMapping = Get-EntraInvocation $primaryPage
 Assert-EntraTest ($verboseMapping.Parameters.Verbose) 'Primary-PC verbose checkbox passes the common Verbose parameter'
-Assert-EntraTest ($mapping.Parameters.DeviceMode -eq 'Latest') 'Primary-PC selection defaults to Latest'
-$primaryPage.Controls.DeviceMode.SelectedItem = 'All'
+Assert-EntraTest ($mapping.Parameters.DeviceSource -eq 'Entra' -and $mapping.Parameters.DeviceMode -eq 'Latest' -and $primaryPage.Controls.DeviceMode.SelectedItem -eq 'Latest associated Intune-managed PC') 'Primary-PC selection defaults to latest associated Intune-managed PC'
+$primaryPage.Controls.DeviceMode.SelectedItem = 'All associated Windows PCs'
 $mapping = Get-EntraInvocation $primaryPage
-Assert-EntraTest ($mapping.Parameters.DeviceMode -eq 'All') 'All device selection maps to script parameter'
+Assert-EntraTest ($mapping.Parameters.DeviceSource -eq 'Entra' -and $mapping.Parameters.DeviceMode -eq 'All') 'All associated PCs maps to Entra All'
 $primaryPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-Assert-EntraTest ($primaryPage.Controls.DeviceMode.SelectedItem -eq 'Latest') 'Reset restores Latest device selection'
+Assert-EntraTest ($primaryPage.Controls.DeviceMode.SelectedItem -eq 'Latest associated Intune-managed PC') 'Reset restores latest associated device selection'
 Assert-EntraTest (-not $primaryPage.Controls.Verbose.IsChecked) 'Reset disables Primary-PC verbose logging'
 Assert-EntraTest (-not $primaryPage.Controls.OnlyIntuneDevices.IsChecked) 'Reset disables Intune inventory filtering'
 $primaryPage.Controls.UserPrincipalName.Text = 'user@example.test'
@@ -522,16 +770,17 @@ $primaryPage.Controls.Source.SelectedItem = 'User UPNs'
 $primaryPage.Controls.SignInFallback.IsChecked = $true
 $mapping = Get-EntraInvocation $primaryPage
 $requirements = Get-EntraRequirements $primaryPage $mapping.Parameters
-Assert-EntraTest ('AuditLog.Read.All' -in $requirements.Scopes -and 'Microsoft.Graph.Reports' -in $requirements.Modules) 'Fallback scopes and module are opt-in'
-$primaryPage.Controls.DeviceSource.SelectedItem = 'Sign-in logs only'
+Assert-EntraTest ($mapping.Parameters.SignInFallback -and $primaryPage.Controls.SignInDays.IsEnabled -and 'AuditLog.Read.All' -in $requirements.Scopes -and 'Microsoft.Graph.Reports' -in $requirements.Modules) 'Fallback enables lookback and opts in to audit scope and Reports module'
+$primaryPage.Controls.DeviceMode.SelectedItem = 'Most-used PCs (sign-in logs)'
 $mapping = Get-EntraInvocation $primaryPage
 $requirements = Get-EntraRequirements $primaryPage $mapping.Parameters
-Assert-EntraTest ($mapping.Parameters.DeviceSource -eq 'SignInLogs' -and $mapping.Parameters.DeviceMode -eq 'Most' -and -not $mapping.Parameters.SignInFallback) 'Sign-in-only discovery defaults to Most and clears fallback'
+Assert-EntraTest ($mapping.Parameters.DeviceSource -eq 'SignInLogs' -and $mapping.Parameters.DeviceMode -eq 'Most' -and -not $mapping.Parameters.SignInFallback) 'Most-used PCs maps to sign-in-only Most and clears fallback'
 Assert-EntraTest ($primaryPage.Controls.SignInDays.IsEnabled -and $primaryPage.Fields.SignInFallback.Visibility -eq 'Collapsed' -and -not $primaryPage.Controls.SignInFallback.IsChecked -and $mapping.Parameters.SignInDays -eq 30) 'Sign-in-only discovery enables lookback and hides fallback'
 Assert-EntraTest ('AuditLog.Read.All' -in $requirements.Scopes -and 'Microsoft.Graph.Reports' -in $requirements.Modules) 'Sign-in-only Run requires audit scope and Reports module'
 Assert-EntraTest ('AuditLog.Read.All' -in (Get-EntraRequirements $primaryPage @{}).Scopes) 'Sign-in-only connection requirements reflect the selected discovery source'
-$primaryPage.Controls.DeviceMode.SelectedItem = 'All logged-on PCs'
-Assert-EntraTest ((Get-EntraInvocation $primaryPage).Parameters.DeviceMode -eq 'All') 'All logged-on PCs maps to All in sign-in-only discovery'
+$primaryPage.Controls.DeviceMode.SelectedItem = 'All PCs (sign-in logs)'
+$mapping = Get-EntraInvocation $primaryPage
+Assert-EntraTest ($mapping.Parameters.DeviceSource -eq 'SignInLogs' -and $mapping.Parameters.DeviceMode -eq 'All') 'All sign-in PCs maps to sign-in-only All'
 foreach ($invalidDays in @('0','366','invalid')) {
     $primaryPage.Controls.SignInDays.Text = $invalidDays
     $daysRejected = $false
@@ -539,7 +788,7 @@ foreach ($invalidDays in @('0','366','invalid')) {
     Assert-EntraTest $daysRejected "Sign-in-only discovery rejects lookback '$invalidDays'"
 }
 $primaryPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
-Assert-EntraTest ($primaryPage.Controls.DeviceSource.SelectedItem -eq 'Entra owned/registered devices' -and $primaryPage.Controls.DeviceMode.SelectedItem -eq 'Latest' -and -not $primaryPage.Controls.SignInFallback.IsChecked) 'Reset restores Entra/Latest discovery after sign-in-only All'
+Assert-EntraTest ($primaryPage.Controls.DeviceMode.SelectedItem -eq 'Latest associated Intune-managed PC' -and -not $primaryPage.Controls.SignInFallback.IsChecked) 'Reset restores latest associated discovery after sign-in-only All'
 Assert-EntraTest ($primaryPage.Fields.SignInFallback.Visibility -eq 'Visible' -and $primaryPage.Controls.SignInFallback.IsEnabled -and -not $primaryPage.Controls.SignInDays.IsEnabled) 'Reset shows fallback and disables unused lookback'
 $primaryPage.Controls.UserPrincipalName.Text = 'user@example.test'
 $primaryPage.Controls.Source.SelectedItem = 'User UPNs'
@@ -1766,7 +2015,7 @@ if ($Kind -eq 'Run') {
     $Queue.Enqueue([pscustomobject]@{ DeviceName='LOG-PC'; DeviceObjectId='log-object'; Source='SignInLogs (2 events)' })
 }
 '@
-        $primaryPage.Controls.DeviceSource.SelectedItem = 'Sign-in logs only'
+        $primaryPage.Controls.DeviceMode.SelectedItem = 'Most-used PCs (sign-in logs)'
         $primaryPage.Controls.OnlyIntuneDevices.IsChecked = $true
         $primaryPage.Controls.SignInDays.Text = '14'
         $primaryPage.Controls.OutputPath.Text = Join-Path $tempDirectory 'SignInWorker.csv'
@@ -1778,9 +2027,101 @@ if ($Kind -eq 'Run') {
         Assert-EntraTest ($primaryPage.Status.Text -eq 'Completed' -and $primaryPage.Results.Count -eq 1 -and $primaryPage.Results[0].DeviceObjectId -eq 'log-object') 'GUI Run forwards sign-in-only selection/lookback and receives typed results'
     } finally {
         $script:WorkerSource = $originalWorkerSource
-        $primaryPage.Controls.DeviceSource.SelectedItem = 'Entra owned/registered devices'
+        $primaryPage.Controls.DeviceMode.SelectedItem = 'Latest associated Intune-managed PC'
         $primaryPage.Controls.OnlyIntuneDevices.IsChecked = $false
         $primaryPage.Controls.SignInDays.Text = '30'
+    }
+    $originalWorkerSource = $script:WorkerSource
+    try {
+        $script:WorkerSource = @'
+param($Path, $Parameters, $Modules, $Scopes, $Kind, $ExpectedTenant, $RequestedTenant, $Queue, $State)
+if ($Kind -eq 'Disconnect') {
+    if ($Path -notlike '*Manage-HardwareOathTokens.ps1') { throw 'Sign-out was routed to the wrong feature' }
+    $State.Account=''; $State.Tenant=''; $State.Connected=$false
+    return
+}
+if ($Kind -ne 'Connect') { throw 'Expected a sign-in operation' }
+if ($Path -like '*Import-HardwareOathTokens.ps1') {
+    if ('Policy.ReadWrite.AuthenticationMethod' -notin $Scopes -or 'Policy.Read.All' -in $Scopes) { throw 'Upload sign-in scope mismatch' }
+} elseif ($Path -like '*Manage-HardwareOathTokens.ps1') {
+    if ('Policy.Read.All' -notin $Scopes -or 'Policy.ReadWrite.AuthenticationMethod' -in $Scopes) { throw 'Manage sign-in scope mismatch' }
+} else { throw 'Sign-in was routed to the wrong feature' }
+$State.Account='mock@example.test'; $State.Tenant='mock-tenant'; $State.Connected=$true
+'@
+        $script:PagesHost.SelectedIndex = [int]$oathPage.Navigation.Tag
+        $script:OathGroup.Tabs.SelectedIndex = 0
+        $oathPage.Status.Text = 'Ready'
+        $ui.Window.FindName('ConnectButton').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        Wait-EntraTestJob
+        Assert-EntraTest ($oathPage.Status.Text -eq 'Completed') 'Sidebar sign-in uses the Upload tab scopes'
+        $script:OathGroup.Tabs.SelectedIndex = 1
+        $oathInventoryPage.Status.Text = 'Ready'
+        $ui.Window.FindName('ConnectButton').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        Wait-EntraTestJob
+        Assert-EntraTest ($oathInventoryPage.Status.Text -eq 'Completed') 'Sidebar sign-in uses the Manage tab scopes'
+        $ui.Window.FindName('DisconnectButton').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        Wait-EntraTestJob
+        Assert-EntraTest ($oathInventoryPage.Status.Text -eq 'Completed' -and -not $script:ConnectedTenant) 'Sidebar sign-out routes to the active Manage tab'
+    } finally {
+        $script:WorkerSource = $originalWorkerSource
+    }
+    $originalWorkerSource = $script:WorkerSource
+    try {
+        $script:WorkerSource = @'
+param($Path, $Parameters, $Modules, $Scopes, $Kind, $ExpectedTenant, $RequestedTenant, $Queue, $State)
+if ($Kind -ne 'OathPreview') { throw 'Expected local OATH preview' }
+while ($true) { Start-Sleep -Milliseconds 100 }
+'@
+        $script:OathGroup.Tabs.SelectedIndex = 0
+        Start-EntraOperation -Page $oathPage -Kind 'OathPreview' -PreparedInvocation @{ Parameters=@{ Action='Preview' }; Summary=''; Preview=$true }
+        Assert-EntraTest ($script:Job -and $script:OathGroup.Tabs.Tag -eq 'Busy' -and $oathPage.Stop.IsEnabled) 'A running preview locks tab switching and leaves Stop enabled'
+        Stop-EntraOperation
+        Wait-EntraTestJob
+        $script:OathGroup.Tabs.SelectedIndex = 1
+        Assert-EntraTest ($oathPage.Status.Text -like 'Stopped*' -and $script:OathGroup.Tabs.Tag -eq 'Ready' -and (Get-EntraCurrentPage).Id -eq 'OathInventory') 'Cancelling preview unlocks OATH tab switching'
+    } finally {
+        $script:WorkerSource = $originalWorkerSource
+    }
+    $originalWorkerSource = $script:WorkerSource
+    try {
+        $script:WorkerSource = @'
+param($Path, $Parameters, $Modules, $Scopes, $Kind, $ExpectedTenant, $RequestedTenant, $Queue, $State)
+$State.Account='mock@example.test'; $State.Tenant='mock-tenant'; $State.Connected=$true
+if ('Policy.Read.All' -notin $Scopes) { throw 'Inventory read scope missing' }
+$row = [pscustomobject]@{ SerialNumber='0001'; Status='available'; IsAssigned=$false; AssignedTo=''; AssignedToId=''; TokenId='11111111-1111-1111-1111-111111111111' }
+if ($Parameters.Action -eq 'Assign') {
+    if ('UserAuthenticationMethod.ReadWrite.All' -notin $Scopes -or $Parameters.ExpectedTenantId -ne 'mock-tenant' -or
+        $Parameters.TokenId -ne $row.TokenId -or $Parameters.ExpectedSerialNumber -ne '0001' -or $Parameters.UserPrincipalName -ne 'user@example.test') { throw 'Assignment parameters or scope missing' }
+    $row.Status='assigned'; $row.IsAssigned=$true; $row.AssignedTo=$Parameters.UserPrincipalName
+} elseif ($Parameters.Action -eq 'Delete') {
+    if ('Policy.ReadWrite.AuthenticationMethod' -notin $Scopes -or $Parameters.ExpectedTenantId -ne 'mock-tenant' -or
+        $Parameters.TokenId -ne $row.TokenId -or $Parameters.ExpectedSerialNumber -ne '0001') { throw 'Deletion parameters or scope missing' }
+    $row.Status='Deleted'
+}
+$Queue.Enqueue($row)
+'@
+        $script:ConnectedTenant = 'mock-tenant'
+        Start-EntraOperation $oathInventoryPage
+        Wait-EntraTestJob
+        Assert-EntraTest ($oathInventoryPage.Results.Count -eq 1 -and $oathInventoryPage.InventoryTenant -eq 'mock-tenant') 'Background OATH inventory retains its tenant'
+        $oathInventoryPage.Table.SelectedItem = $oathInventoryPage.Results[0]
+        $oathInventoryPage.Controls.TargetUser.Text = 'user@example.test'
+        $assignment = Get-EntraOathInventoryAssignment $oathInventoryPage
+        $assignment.Summary = ''
+        Start-EntraOperation -Page $oathInventoryPage -PreparedInvocation $assignment
+        Wait-EntraTestJob
+        Assert-EntraTest ($oathInventoryPage.Results.Count -eq 1 -and $oathInventoryPage.Results[0].Status -eq 'assigned' -and -not $oathInventoryPage.InventoryTenant -and -not $oathInventoryPage.AssignToken.IsEnabled) 'Background OATH assignment updates inventory and requires reload'
+        Start-EntraOperation $oathInventoryPage
+        Wait-EntraTestJob
+        $oathInventoryPage.Table.SelectedItem = $oathInventoryPage.Results[0]
+        $deletion = Get-EntraOathInventoryDeletion $oathInventoryPage
+        $deletion.Summary = ''
+        Start-EntraOperation -Page $oathInventoryPage -PreparedInvocation $deletion
+        Wait-EntraTestJob
+        Assert-EntraTest ($oathInventoryPage.Results.Count -eq 1 -and $oathInventoryPage.Results[0].Status -eq 'Deleted' -and -not $oathInventoryPage.InventoryTenant -and -not $oathInventoryPage.DeleteToken.IsEnabled) 'Background OATH deletion updates inventory and requires reload'
+    } finally {
+        $script:WorkerSource = $originalWorkerSource
+        $oathInventoryPage.Reset.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
     }
     $verboseBootstrap = [Management.Automation.PowerShell]::Create(); $verboseBootstrap.Runspace=$script:Runspace
     [void]$verboseBootstrap.AddScript(@'
@@ -1902,6 +2243,8 @@ foreach ($row in $rows) { $Queue.Enqueue($row) }
         $ui.Window.Width=$size[0]; $ui.Window.Height=$size[1]
         foreach ($testPage in $ui.Pages) {
             $script:PagesHost.SelectedIndex = [int]$testPage.Navigation.Tag
+            if ($testPage.Id -eq 'Oath') { $script:OathGroup.Tabs.SelectedIndex = 0 }
+            elseif ($testPage.Id -eq 'OathInventory') { $script:OathGroup.Tabs.SelectedIndex = 1 }
             $testPage.Activity.IsExpanded = $true
             $ui.Window.Measure([Windows.Size]::new($size[0],$size[1]))
             $ui.Window.Arrange([Windows.Rect]::new(0,0,$size[0],$size[1]))
