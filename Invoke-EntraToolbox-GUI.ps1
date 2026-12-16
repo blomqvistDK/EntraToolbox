@@ -1174,6 +1174,16 @@ function Initialize-EntraConnection {
     }
 }
 
+function Disconnect-ToolboxStartupGraph {
+    if (-not (Get-Module -Name Microsoft.Graph.Authentication) -and
+        -not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication)) { return }
+    Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
+    if (Get-MgContext -ErrorAction Stop) {
+        Disconnect-MgGraph -ErrorAction Stop | Out-Null
+        if (Get-MgContext -ErrorAction Stop) { throw 'The Microsoft Graph context is still active after disconnecting.' }
+    }
+}
+
 $workerPath = Join-Path $PSScriptRoot 'Shared\Invoke-EntraToolboxOperation.ps1'
 if (-not (Test-Path -LiteralPath $workerPath -PathType Leaf)) { throw "Shared worker script not found: $workerPath" }
 $script:WorkerSource = Get-Content -LiteralPath $workerPath -Raw
@@ -1889,6 +1899,11 @@ if ($ValidateOnly) {
     $script:Window.UpdateLayout()
     [pscustomobject]@{ Title=$script:Window.Title; PageCount=$script:Pages.Count; MissingScripts=@($script:Pages | Where-Object { -not $_.Available }).Count; Window=$script:Window; Pages=$script:Pages }
 } else {
+    try {
+        Disconnect-ToolboxStartupGraph
+    } catch {
+        [void][System.Windows.MessageBox]::Show("Unable to disconnect the existing Microsoft Graph context at startup: $($_.Exception.Message)`n`nThe existing context may still be reused.", 'Microsoft Graph', 'OK', 'Warning')
+    }
     Initialize-EntraConnection
     [void]$script:Window.ShowDialog()
 }

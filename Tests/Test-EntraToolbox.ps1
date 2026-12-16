@@ -133,6 +133,28 @@ try {
     Remove-Item -LiteralPath 'Function:\Import-Module','Function:\Get-MgContext'
 }
 Assert-EntraTest ($script:WorkerSource -eq (Get-Content -LiteralPath (Join-Path $testRoot 'Shared\Invoke-EntraToolboxOperation.ps1') -Raw)) 'GUI loads the canonical Shared worker without embedding duplicate processing'
+& {
+    $probe = @{ Installed = $true; Context = $true; Disconnects = 0; Fail = $false }
+    function Get-Module { param($Name, [switch]$ListAvailable) if ($probe.Installed) { 'mock' } }
+    function Import-Module { [CmdletBinding()]param($Name) }
+    function Get-MgContext { [CmdletBinding()]param() if ($probe.Context) { 'context' } }
+    function Disconnect-MgGraph {
+        [CmdletBinding()]param()
+        $probe.Disconnects++
+        if ($probe.Fail) { throw 'Mock disconnect failure' }
+        $probe.Context = $false
+    }
+    Disconnect-ToolboxStartupGraph
+    Assert-EntraTest ($probe.Disconnects -eq 1 -and -not $probe.Context) 'Startup disconnects an existing Graph context'
+    Disconnect-ToolboxStartupGraph
+    $probe.Installed = $false
+    Disconnect-ToolboxStartupGraph
+    Assert-EntraTest ($probe.Disconnects -eq 1) 'Startup skips disconnect when no context or module exists'
+    $probe.Installed = $true; $probe.Context = $true; $probe.Fail = $true
+    $failed = $false
+    try { Disconnect-ToolboxStartupGraph } catch { $failed = $_.Exception.Message -like '*Mock disconnect failure*' }
+    Assert-EntraTest ($failed -and $probe.Context) 'Startup propagates disconnect errors for a visible warning'
+}
 $cleanupTaskbarHandle = [Windows.Interop.WindowInteropHelper]::new($ui.Window).Handle
 $expectedTaskbarId = 'BlomqvistDK.EntraToolbox.Icon.' + (Get-FileHash -LiteralPath (Join-Path $testRoot 'EntraToolbox.ico') -Algorithm SHA256).Hash.Substring(0, 16)
 Assert-EntraTest ($ui.Window.Icon -and [ToolboxTaskbar.WindowProperties]::Read($cleanupTaskbarHandle, 5) -eq $expectedTaskbarId -and [ToolboxTaskbar.WindowProperties]::Read($cleanupTaskbarHandle, 4) -eq 'Entra Toolbox') 'Entra GUI has its own icon and window taskbar identity'

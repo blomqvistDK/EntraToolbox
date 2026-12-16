@@ -65,16 +65,9 @@ pwsh.exe -NoProfile -STA -File .\Invoke-EntraToolbox-GUI.ps1 -TenantId 'tenant-g
 
 Requires Windows and Windows PowerShell 5.1 or newer in STA mode. Install Microsoft.Graph.Authentication and the task-specific Microsoft.Graph.Groups, Microsoft.Graph.Users, Microsoft.Graph.Identity.DirectoryManagement, and Microsoft.Graph.Reports modules as needed. The GUI checks required modules without installing them automatically. Delegated sign-in, appropriate Graph consent, administrator roles, and licensing for the selected operation are still required.
 
-On startup, the GUI loads `Microsoft.Graph.Authentication` and reads the local `Get-MgContext` once. An existing context immediately populates the connection indicator, account, tenant, and Sign out button; no context leaves the GUI disconnected. This check does not prompt for sign-in, request permissions, or make a Graph request. The indicator reflects context presence, not token validity or sufficient feature permissions; operations still check the required scopes and tenant. Connection-check failures are shown in the sidebar and activity log.
+On startup, the GUI disconnects any active Microsoft Graph context in its PowerShell process, including one shared with the launching PowerShell window. If disconnect fails, a warning is shown and the existing context may still be reused. Windows broker or browser sign-in may still be reused, so this does not guarantee a sign-in prompt or newly issued token. The GUI then checks and displays the actual context; connection-check failures appear in the sidebar and activity log. The indicator reflects context presence, not token validity or sufficient feature permissions. `-ValidateOnly` does not check or disconnect Graph.
 
-To reuse a live connection, launch the GUI from the same STA PowerShell process where you connected:
-
-```powershell
-Connect-MgGraph -Scopes 'User.Read.All'
-.\Invoke-EntraToolbox-GUI.ps1
-```
-
-Starting `powershell.exe` or `pwsh.exe` creates a separate process and does not inherit another process's live Graph context. If an existing context belongs to a different tenant than `-TenantId`, the GUI shows the actual connection and a warning; operations remain blocked until you sign out and reconnect to the requested tenant.
+Starting `powershell.exe` or `pwsh.exe` creates a separate process and does not inherit another process's live Graph context. If a context remains connected to a different tenant than `-TenantId`, the GUI shows the actual connection and a warning; operations remain blocked until you sign out and reconnect to the requested tenant.
 
 `-ScriptsRoot` optionally selects an alternative feature directory with the same nested layout as `Features`. It does not change where the GUI loads its bundled `Shared` worker:
 
